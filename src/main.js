@@ -22,8 +22,12 @@ import {
   priceDemand,
 } from './sim/economy.js';
 import {
+  busLineLock,
+  buyBusLine,
   buyUpgrade,
   dailyCosts,
+  parkingUpkeep,
+  setBusLine,
   groomingLock,
   liftUpkeep,
   lockReason,
@@ -46,6 +50,8 @@ import { PASS_TICKETS, WINTER_BUILD_PREMIUM, WINTER_DAYS, openingMonthName, snow
 import { ContoursView, TreesView, buildTerrainMesh } from './render/terrainView.js';
 import { NetworkView } from './render/networkView.js';
 import { TownView } from './render/townView.js';
+import { TransportView } from './render/transportView.js';
+import { BUS_LINES, BUS_ORDER, GUESTS_PER_CAR, PARKING_TIERS, busStop, lotRect, parkingCapacity } from './sim/transport.js';
 import { BUILDINGS, BUILDING_ORDER, LODGE_STAFF, toUV } from './sim/town.js';
 import { FREE_STAFF, QUIT_DAYS, ROLES, UNHOUSED_EFFORT, ROLE_ORDER, dailyWages, fire, hire, housedIds, housingReport, staffNeeds, staffOf } from './sim/staff.js';
 import { SkiersView } from './render/skiersView.js';
@@ -277,6 +283,7 @@ class Game {
     this.root.add(this.base);
     this.network = new NetworkView(this.world, this.root);
     this.townView = new TownView(this.world, this.root);
+    this.transportView = new TransportView(this.world, this.root);
     this.skiersView = new SkiersView(this.world, this.root);
     this.overlays = new Overlays(this.world, this.root);
     this.snow = new Snowfall(this.root, terrain.size);
@@ -341,6 +348,7 @@ class Game {
       if (o.name === 'snow') o.visible = roofs;
     });
     this.townView.setRoofSnow(roofs);
+    this.transportView.setRoofSnow(roofs);
   }
 
   // ---------------------------------------------------------------- modes
@@ -384,6 +392,9 @@ class Game {
       if (unstaffed) {
         text = `${unstaffed.name} has no lift operator, so it’s closed. Hire one from the Staff tab.`;
         action = { label: 'Staff', act: 'open-staff' };
+      } else if (w.stats.parkingFull && !w.inSummer) {
+        text = `The parking lot is full: ${w.stats.parkingFull} guest${w.stats.parkingFull === 1 ? ' has' : 's have'} turned around today. Tap the lot to expand it.`;
+        action = { label: 'Parking lot', act: 'open-parking' };
       } else if (H.unhoused.length) {
         text = `${H.unhoused.length} of your staff ${H.unhoused.length === 1 ? 'has' : 'have'} no bed in town. Build housing before they quit.`;
         action = { label: 'Build housing', act: 'go-town' };
@@ -817,6 +828,10 @@ class Game {
       const q = toUV(p.x, p.z);
       if (Math.abs(q.u - c.u) < spec.d / 2 + 0.5 && Math.abs(q.v - c.v) < spec.w / 2 + 0.5) consider(-0.5, { kind: 'building', id: b.id });
     }
+    const t = this.world.terrain;
+    if (inLot(lotRect(t, this.world.parking.tier, 0.5), p)) consider(-0.4, { kind: 'parking' });
+    const stop = busStop(t);
+    if (Math.hypot(p.x - stop.x, p.z - stop.z) < 2.5 && Object.keys(this.world.buses).length) consider(-0.4, { kind: 'parking' });
     const lodge = this.world.terrain.base.lodge;
     const reach = [4, 6, 10][this.world.lodge.tier];
     const dl = Math.hypot(p.x - lodge.x, p.z - lodge.z);
@@ -843,7 +858,7 @@ class Game {
     this.follow = false;
     this.network.setHighlight(sel.kind === 'lift' || sel.kind === 'trail' ? sel : null);
     if (removing) {
-      if (sel.kind === 'lodge') return this.clearSelection();
+      if (sel.kind === 'lodge' || sel.kind === 'parking') return this.clearSelection();
       return this.showRemoveCard(sel);
     }
     this.showInfoCard(true);
@@ -920,6 +935,8 @@ class Game {
       body = this.liftCard(lift);
     } else if (sel.kind === 'lodge') {
       body = this.lodgeCard();
+    } else if (sel.kind === 'parking') {
+      body = this.parkingCard();
     } else if (sel.kind === 'building') {
       const b = this.world.town.get(sel.id);
       if (!b) return this.clearSelection();
@@ -983,13 +1000,14 @@ class Game {
         const short = !o.locked && w.rules.money && w.cash < o.cost && w.rules.broke !== 'debt';
         const note = o.locked
           ? `<small class="lock">${ICONS.lock}${esc(o.locked)}</small>`
-          : `<small>${esc(o.detail)}${o.upkeep > 0 && w.rules.money ? ` +${money(o.upkeep)}/day upkeep.` : ''} Closes it for the rest of today.</small>`;
+          : `<small>${esc(o.detail)}${o.upkeep > 0 && w.rules.money ? ` +${money(o.upkeep)}/day upkeep.` : ''} ${o.keepsOpen ? (w.inSummer ? 'Ready at the end of the month.' : 'Ready tomorrow.') : 'Closes it for the rest of today.'}</small>`;
         html += `<div class="upgrade"><div class="what"><b>${esc(o.label)}</b>${note}</div>
           <button class="buy" data-act="buy" data-opt="${esc(o.id)}" ${o.locked || short ? 'disabled' : ''}>${w.rules.money ? money(o.cost) : 'Build'}</button></div>`;
       }
-    } else if (sel.kind === 'lift' || sel.kind === 'lodge') {
+    } else if (sel.kind === 'lift' || sel.kind === 'lodge' || sel.kind === 'parking') {
       html += `<div class="good-note">${ICONS.check}<span>Fully upgraded.</span></div>`;
     }
+    if (sel.kind === 'parking') html += this.busLinesHtml();
     return html;
   }
 
@@ -1055,6 +1073,29 @@ class Game {
     }
     if (act === 'extend' && sel?.kind === 'lift') return this.startExtend(sel.id);
     if (act === 'town-picker') return this.showTownPicker();
+    if (act === 'open-parking') {
+      if (this.mode !== 'explore') this.setMode('explore');
+      return this.select({ kind: 'parking' });
+    }
+    if (act === 'bus-buy') {
+      if (!this.confirmTap(el)) return;
+      const res = buyBusLine(w, data.id);
+      if (!res.ok) return this.hud.toast(res.error, 'error');
+      this.hud.toast(`${BUS_LINES[data.id].name} is running! ${w.inSummer ? 'The first bus comes on opening day.' : 'Buses arrive from tomorrow morning.'}`, 'good', 3600);
+      if (sel) {
+        this.hud.setCardActions(this.actionsFor(sel));
+        this.showInfoCard(false);
+      }
+      return;
+    }
+    if (act === 'bus-run') {
+      setBusLine(w, data.id, data.on === '1');
+      if (sel) {
+        this.hud.setCardActions(this.actionsFor(sel));
+        this.showInfoCard(false);
+      }
+      return;
+    }
     if (act === 'pick-building') {
       this.placing = data.type;
       this.hud.hideCard();
@@ -1293,6 +1334,48 @@ class Game {
       ${full ? `<div class="warn">${full} guest${full === 1 ? '' : 's'} couldn’t get a seat today.</div>` : ''}`;
   }
 
+  parkingCard() {
+    const w = this.world;
+    const P = w.parking;
+    const tier = PARKING_TIERS[P.tier];
+    const s = w.stats;
+    const cars = Math.ceil((s.cars || 0) / GUESTS_PER_CAR);
+    const rows = [];
+    rows.push(`<div class="row"><span>Guests it fits</span><b>${parkingCapacity(w)} a day</b></div>`);
+    if (w.rules.money && tier.upkeep) rows.push(`<div class="row"><span>Upkeep</span><b>${money(tier.upkeep)}/day</b></div>`);
+    if (P.pending != null) rows.push(`<div class="status">Growing into a ${esc(PARKING_TIERS[P.pending].name.toLowerCase())} ${w.inSummer ? 'by the end of the month' : 'overnight'}.</div>`);
+    if (s.parkingFull && !w.inSummer) rows.push(`<div class="warn">Full today: ${s.parkingFull} guest${s.parkingFull === 1 ? '' : 's'} turned around and went home.</div>`);
+    if (w.inSummer) rows.push('<div class="sub">Quiet in summer: a few hikers’ cars.</div>');
+    return `<h2>${esc(P.name || tier.name)}</h2>
+      <div class="sub">${P.name ? `${esc(tier.name)} · ` : ''}Where most guests arrive: about ${GUESTS_PER_CAR} to a car, and they stay all day.</div>
+      <div class="stats">
+        <div class="stat"><b>${tier.spaces}</b><span>Spaces</span></div>
+        <div class="stat"><b>${w.inSummer ? '–' : `${Math.min(cars, tier.spaces)}`}</b><span>Cars today</span></div>
+        <div class="stat"><b>${w.inSummer ? '–' : s.byBus || 0}</b><span>Came by bus</span></div>
+      </div>${rows.join('')}`;
+  }
+
+  busLinesHtml() {
+    const w = this.world;
+    let html = '<div class="section-title">Bus lines</div>';
+    for (const id of BUS_ORDER) {
+      const L = BUS_LINES[id];
+      const owned = w.buses[id];
+      const facts = `${L.seats} seats a day · ${Math.round(L.demand * 100)}% more guests${w.rules.money ? ` · ${money(L.daily)} a ski day` : ''}`;
+      if (owned) {
+        html += `<div class="upgrade"><div class="what"><b>${esc(L.name)}${owned.on ? '' : ' (paused)'}</b><small>${esc(facts)}. ${owned.on ? 'Running.' : 'Paused: no buses, no fee.'}</small></div>
+          <button class="buy" data-act="bus-run" data-id="${id}" data-on="${owned.on ? '0' : '1'}">${owned.on ? 'Pause' : 'Run'}</button></div>`;
+      } else {
+        const lock = busLineLock(w, id);
+        const short = !lock && w.rules.money && w.cash < L.cost && w.rules.broke !== 'debt';
+        const note = lock ? `<small class="lock">${ICONS.lock}${esc(lock)}</small>` : `<small>${esc(L.blurb)} ${esc(facts)}. Riders need no parking.</small>`;
+        html += `<div class="upgrade"><div class="what"><b>${esc(L.name)}</b>${note}</div>
+          <button class="buy" data-act="bus-buy" data-id="${id}" ${lock || short ? 'disabled' : ''}>${w.rules.money ? money(L.cost) : 'Start'}</button></div>`;
+      }
+    }
+    return html;
+  }
+
   /** A town building's card. */
   buildingCard(b) {
     const w = this.world;
@@ -1493,6 +1576,7 @@ class Game {
          <li><span><b>Seasons:</b> summer is for building (no skiers, cheaper construction, big projects). Winter is ${WINTER_DAYS} ski days with holiday crowds. Season passes go on sale on opening day.</span></li>
          <li><span><b>Weather:</b> storms bring powder days (and wind holds on high lifts), warm spells bring slush and then ice. Groom to fix ice and moguls; install <b>snowmaking</b> on trails for thin years. The lift ticket’s <b>Snow</b> tab has the snow report.</span></li>
          <li><span><b>Town:</b> build staff housing, a rental shop, ski school, café, après bar, ice rink and an inn on the valley floor. Hire lift operators, groomers, snowmakers, instructors and service staff from the lift ticket’s <b>Staff</b> tab. Your first ${FREE_STAFF} staff find their own place to live; hire more and everyone needs a bed in town, or they work slowly and quit.</span></li>
+         <li><span><b>Parking:</b> most guests drive, and a full lot turns late arrivals around. Tap the lot to expand it. Research <b>bus contracts</b> to run bus lines: riders need no parking, and buses bring a few more guests.</span></li>
          <li><span>Your resort <b>saves itself</b> every evening. Save any time from the menu; pick it up again from <b>Load game</b>.</span></li>
        </ol>
        <div class="legend">
@@ -1539,7 +1623,7 @@ class Game {
       this.world.speed = prevSpeed;
       after?.();
     };
-    const what = { resort: 'your resort', lift: 'this lift', trail: 'this trail', lodge: 'the lodge', skier: 'this guest', building: 'this building', staff: 'this staff member' }[target.kind];
+    const what = { resort: 'your resort', lift: 'this lift', trail: 'this trail', lodge: 'the lodge', skier: 'this guest', building: 'this building', staff: 'this staff member', parking: 'the parking lot' }[target.kind];
     this.hud.showModal(
       `<h2>Rename ${esc(what)}</h2>
        <label class="field-label" for="rename-input">New name</label>
@@ -1568,6 +1652,7 @@ class Game {
     else if (sel.kind === 'lodge') current = w.lodge.name || LODGE_TIERS[w.lodge.tier].name;
     else if (sel.kind === 'skier') current = w.guests.get(sel.id)?.name;
     else if (sel.kind === 'building') current = w.town.get(sel.id)?.name;
+    else if (sel.kind === 'parking') current = w.parking.name || PARKING_TIERS[w.parking.tier].name;
     this.renameDialog(sel, current || '', () => {
       if (this.selection === sel) this.showInfoCard(true);
     });
@@ -1725,6 +1810,10 @@ class Game {
     if (snowShut) tips.push(`${snowShut} trail${snowShut === 1 ? ' was' : 's were'} closed for lack of snow. Snowmaking on a trail keeps it open on cold nights.`);
     const icy = [...w.trails.values()].filter((t) => t.surface === 'icy').length;
     if (icy) tips.push(`${icy} trail${icy === 1 ? ' is' : 's are'} icy. Grooming fixes ice overnight.`);
+    if (s.parkingFull) {
+      const transit = w.research.done.has('transit') || w.rules.unlockAll;
+      tips.unshift(`${s.parkingFull} guest${s.parkingFull === 1 ? '' : 's'} turned around because the parking lot was full. Tap the lot to expand it${transit ? ' or run a bus line' : ', or research bus contracts'}.`);
+    }
     if (s.staff?.unhoused) {
       const H = housingReport(w);
       tips.unshift(`${s.staff.unhoused} staff ${s.staff.unhoused === 1 ? 'has' : 'have'} no bed in town and work slowly.${H.soonest != null ? ` The first will quit in ${H.soonest + 1} ski day${H.soonest ? 's' : ''}.` : ''} Build a staff cabin or dorm.`);
@@ -1768,6 +1857,8 @@ class Game {
        ${wx ? `<div class="row"><span>Weather</span><b class="forecast">${weatherIcon(wx.today.type)}${esc(WEATHER[wx.today.type].name)}${wx.powderDay ? ' · powder day' : ''}</b></div>
        <div class="row"><span>Snow, mid-mountain</span><b>${wx.midDepth} cm</b></div>
        ${wx.forecast ? `<div class="row"><span>Tomorrow</span><b class="forecast">${weatherIcon(wx.forecast.type)}${esc(forecastText(wx.forecast))}</b></div>` : ''}` : ''}
+       ${s.byBus ? `<div class="row"><span>Came by bus</span><b>${s.byBus}</b></div>` : ''}
+       ${s.parkingFull ? `<div class="row"><span>Turned away (lot full)</span><b>${s.parkingFull}</b></div>` : ''}
        <div class="row"><span>Injuries</span><b>${s.injuries}</b></div>
        <div class="row"><span>Longest wait</span><b>${Math.round(s.longestWait)} min</b></div>
        <div class="row"><span>Reputation${repDelta >= 0.05 ? ', rising' : repDelta <= -0.05 ? ', falling' : ''}</span><b>${starsHtml(f.reputation)}</b></div>
@@ -1786,6 +1877,7 @@ class Game {
          ${line('Grooming', L.grooming, -1)}
          ${line('Snowmaking', L.snowmaking, -1)}
          ${line('Wages', L.wages, -1)}
+         ${line('Bus lines', L.buses, -1)}
          ${line('Town upkeep', L.townUpkeep, -1)}
          ${line('Loan repayment', L.loan, -1)}
          <div class="row total"><span>Day total</span><b class="${f.profit >= 0 ? 'pos' : 'neg'}">${f.profit >= 0 ? '+' : '−'}${money(Math.abs(f.profit))}</b></div>
@@ -1930,6 +2022,8 @@ class Game {
           <div class="row"><span>${esc(LODGE_TIERS[w.lodge.tier].name)} upkeep</span><b>${money(LODGE_TIERS[w.lodge.tier].upkeep)}</b></div>
           <div class="row"><span>Grooming</span><b>${money(c.grooming)}</b></div>
           <div class="row"><span>Staff wages</span><b>${money(c.wages)}</b></div>
+          ${parkingUpkeep(w) ? `<div class="row"><span>Parking upkeep</span><b>${money(parkingUpkeep(w))}</b></div>` : ''}
+          ${c.buses ? `<div class="row"><span>Bus lines</span><b>${money(c.buses)}</b></div>` : ''}
           ${c.town ? `<div class="row"><span>Town upkeep</span><b>${money(c.town)}</b></div>` : ''}
           ${c.loan ? `<div class="row"><span>Loan repayment</span><b>${money(c.loan)}</b></div>` : ''}
           <div class="row total"><span>Total</span><b>${money(c.total)}</b></div>
@@ -1997,6 +2091,7 @@ class Game {
     this.applySeasonLook();
     this.network.update();
     this.townView.update();
+    this.transportView.update(dt);
     this.pumpEvents(dt);
     const selectedSkier = this.selection?.kind === 'skier' ? this.selection.id : null;
     this.skiersView.update(selectedSkier);
@@ -2047,6 +2142,12 @@ Game.prototype.pumpEvents = function pumpEvents(dt) {
     this.toastTimer = 3.2;
   }
 };
+
+function inLot(r, p) {
+  const u = (p.x + p.z) * Math.SQRT1_2;
+  const v = (p.x - p.z) * Math.SQRT1_2;
+  return u >= r.u0 && u <= r.u1 && v >= r.v0 && v <= r.v1;
+}
 
 function starsHtml(v) {
   const full = Math.round(v);

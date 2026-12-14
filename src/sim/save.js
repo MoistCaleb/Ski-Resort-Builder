@@ -58,6 +58,8 @@ export function serializeWorld(world) {
       research: { done: [...world.research.done], active: world.research.active },
       milestones: [...world.milestones],
       lodge: world.lodge,
+      parking: world.parking,
+      buses: world.buses,
       totals: world.totals,
       ledger: world.ledger,
       stats: world.stats,
@@ -154,6 +156,9 @@ export function loadWorld(data) {
   world.research = { done: new Set(s.research.done), active: s.research.active };
   world.milestones = new Set(s.milestones);
   world.lodge = { ...world.lodge, ...s.lodge };
+  // Saves from before parking mattered get a paved lot, so busy resorts aren't suddenly cut short.
+  world.parking = s.parking ? { ...world.parking, ...s.parking } : { ...world.parking, tier: 1 };
+  world.buses = s.buses ? JSON.parse(JSON.stringify(s.buses)) : {};
   world.totals = { ...world.totals, ...s.totals };
   world.ledger = { ...world.ledger, ...s.ledger };
   world.stats = { ...world.stats, ...s.stats };

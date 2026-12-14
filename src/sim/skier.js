@@ -7,6 +7,7 @@ import { MAX_SKILL, skillName } from './guests.js';
 import { LIFTS_CLOSE, LIFTS_OPEN } from './clock.js';
 import { WEATHER, surfaceEffect, trackRun, trailSurface, weatherMood } from './weather.js';
 import { BUILDINGS, doorOf, openBuildings } from './town.js';
+import { busStop, carSpot } from './transport.js';
 
 const WALK_SPEED = 1.5;
 const HIKE_SPEED = 1.0;
@@ -117,10 +118,28 @@ function plaza(world) {
   return { x: lodge.x + 5, z: lodge.z + 5 };
 }
 
+/** Where a guest arrives and leaves from: their car, the bus stop or the inn. */
+function homeSpot(world, skier) {
+  const rng = world.rng;
+  if (skier.arrivedBy === 'bus') {
+    const stop = busStop(world.terrain);
+    return { x: stop.x + rng.range(-1.2, 1.2), z: stop.z + rng.range(-1.2, 1.2) };
+  }
+  if (skier.arrivedBy === 'inn') {
+    const inn = [...world.town.values()].find((b) => b.type === 'inn');
+    if (inn) {
+      const door = doorOf(inn);
+      return { x: door.x + rng.range(-1, 1), z: door.z + rng.range(-1, 1) };
+    }
+  }
+  if (!skier.car) skier.car = carSpot(world, rng);
+  return { ...skier.car };
+}
+
 export function placeAtBase(world, skier) {
-  const park = world.terrain.base.parking;
-  skier.x = park.x + world.rng.range(-4, 4);
-  skier.z = park.z + world.rng.range(-4, 4);
+  const home = homeSpot(world, skier);
+  skier.x = home.x;
+  skier.z = home.z;
   skier.y = world.terrain.heightAt(skier.x, skier.z);
   const pz = plaza(world);
   skier.target = { x: pz.x + world.rng.range(-3, 3), z: pz.z + world.rng.range(-3, 3) };
@@ -349,10 +368,9 @@ function goHome(world, skier, apres = true) {
     if (bar && r < 0.45) return startVisit(world, skier, bar, 'bar', world.rng.range(30, 50), 'home');
     if (rink && r > 0.7) return startVisit(world, skier, rink, 'rink', world.rng.range(25, 40), 'home');
   }
-  const park = world.terrain.base.parking;
   skier.state = 'leaving';
   skier.pose = 'walk';
-  skier.target = { x: park.x + world.rng.range(-4, 4), z: park.z + world.rng.range(-4, 4) };
+  skier.target = homeSpot(world, skier);
 }
 
 function startTrail(world, skier, trailId, s, fromRun = false) {

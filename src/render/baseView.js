@@ -45,32 +45,7 @@ export function buildBase(terrain) {
   group.userData.lodge = lodgeGroup;
   group.userData.lodgeTier = 0;
 
-  // Parking lot with a few cars.
-  const lot = new THREE.Mesh(new THREE.BoxGeometry(14, 0.12, 10), lambert('#8f939c'));
-  lot.position.set(parking.x, parking.y + 0.05, parking.z);
-  lot.rotation.y = Math.PI / 4;
-  group.add(lot);
-  const carColors = ['#e4572e', '#29335c', '#f3a712', '#669bbc', '#a8c686', '#f4f7fc', '#3d405b'];
-  const cars = new THREE.Group();
-  for (let i = 0; i < 10; i++) {
-    const row = i < 5 ? -2.4 : 2.4;
-    const col = (i % 5) * 2.6 - 5.2;
-    const car = new THREE.Group();
-    const body = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.55, 2.4), lambert(carColors[i % carColors.length]));
-    body.position.y = 0.4;
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.45, 1.3), lambert('#cfe3f2'));
-    cab.position.set(0, 0.88, -0.1);
-    const roofSnow = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.1, 1.32), lambert('#f4f7fc'));
-    roofSnow.name = 'snow';
-    roofSnow.position.set(0, 1.15, -0.1);
-    car.add(body, cab, roofSnow);
-    car.position.set(col, 0, row);
-    cars.add(car);
-  }
-  cars.position.set(parking.x, parking.y + 0.1, parking.z);
-  cars.rotation.y = Math.PI / 4;
-  group.add(cars);
-
+  // The parking lot, its cars and the buses live in transportView.js.
   // The access road: from the lot out through the valley to the edge of the map.
   group.add(buildRoad(terrain, parking));
   group.traverse((o) => {

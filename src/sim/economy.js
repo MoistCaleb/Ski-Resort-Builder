@@ -107,6 +107,8 @@ export const RESEARCH = [
   { id: 'nets', name: 'Safety netting', cost: 8000, days: 1, unlocks: 'Safety nets on trails' },
   { id: 'grips', name: 'Detachable grips', cost: 20000, days: 2, unlocks: 'High-speed quad lifts' },
   { id: 'earthworks', name: 'Earthworks', cost: 18000, days: 2, unlocks: 'Trail regrading' },
+  { id: 'transit', name: 'Bus contracts', cost: 8000, days: 1, unlocks: 'Bus lines (tap the parking lot)' },
+  { id: 'garage', name: 'Parking structures', cost: 15000, days: 2, unlocks: 'The parking garage' },
   {
     id: 'gondola',
     name: 'Gondola cabins',

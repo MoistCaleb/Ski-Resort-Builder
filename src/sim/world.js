@@ -45,6 +45,7 @@ import {
 import { cleanName, normalizeRules } from './rules.js';
 import { assignStaff, initStaff, staffDayEnd } from './staff.js';
 import { BUILDINGS, checkSpot, openBuildings, treeUnderBuilding } from './town.js';
+import { BUS_LINES, BUS_ORDER, busArrivals, busDemand, busRiders, busRunning, inRect, lotRect, parkingCapacity } from './transport.js';
 import {
   CLOSED_CM,
   WIND_HOLD_UNTIL,
@@ -92,6 +93,8 @@ export class World {
     this.skiers = new Map();
     this.guests = new Map();
     this.town = new Map(); // town buildings by id
+    this.parking = { tier: 0, pending: null, name: '' };
+    this.buses = {}; // bus lines bought: id -> {on}
     this.day = 1;
     this.minutes = DAY_START;
     this.speed = 1;
@@ -302,7 +305,8 @@ export class World {
 
     // Arrivals.
     while (this.arrivals.length && this.arrivals[0].time <= this.minutes) {
-      this._spawn(this.arrivals.shift().guestId);
+      const a = this.arrivals.shift();
+      this._spawn(a.guestId, a.by, a.line);
     }
 
     for (const lift of this.lifts.values()) this._updateLift(lift, dt);
@@ -362,6 +366,9 @@ export class World {
       longestWait: 0,
       hiked: 0,
       noLiftLeft: 0,
+      cars: 0,
+      byBus: 0,
+      parkingFull: 0,
     };
     this.arrivals = this._planArrivals();
   }
@@ -372,9 +379,11 @@ export class World {
     const trails = this.trails.size;
     let count = usable === 0 ? 6 : this._baseDemand(usable, trails);
     count = Math.round(count * rng.range(0.85, 1.15));
-    // Overnight guests at the inn ski too, on top of the day crowd.
-    this.stats.innGuests = usable ? this.innGuests() : 0;
-    count += this.stats.innGuests;
+    // Overnight guests at the inn ski too, on top of the day crowd. They walk over from town.
+    const inn = usable ? this.innGuests() : 0;
+    this.stats.innGuests = inn;
+    const riders = usable ? busRiders(this, count) : 0;
+    count += inn;
 
     // Returning guests first: happier guests are more likely to come back.
     const returning = [];
@@ -390,9 +399,39 @@ export class World {
       this.guests.set(g.id, g);
       list.push(g.id);
     }
-    // Arrival times between 8:15 and 12:00, weighted toward the morning.
+    // How each guest gets here: the inn's guests walk, some take the bus, the rest drive.
+    const modes = list.map((_, i) => (i < inn ? 'inn' : i < inn + riders ? 'bus' : 'car'));
+    for (let i = modes.length - 1; i > 0; i--) {
+      const j = Math.floor(rng.next() * (i + 1));
+      [modes[i], modes[j]] = [modes[j], modes[i]];
+    }
+    const seats = Object.fromEntries(busRunning(this).map((id) => [id, BUS_LINES[id].seats]));
+    const pickLine = () => {
+      let total = 0;
+      for (const id in seats) total += seats[id];
+      let r = rng.next() * total;
+      for (const id in seats) {
+        r -= seats[id];
+        if (r <= 0 && seats[id] > 0) {
+          seats[id] -= 1;
+          return id;
+        }
+      }
+      return Object.keys(seats)[0];
+    };
     return list
-      .map((guestId) => ({ guestId, time: 8 * 60 + 15 + Math.pow(rng.next(), 1.6) * 225 }))
+      .map((guestId, i) => {
+        const by = modes[i];
+        if (by === 'bus') {
+          const line = pickLine();
+          const trips = busArrivals(BUS_ORDER.indexOf(line));
+          const trip = trips[Math.min(trips.length - 1, Math.floor(Math.pow(rng.next(), 1.4) * trips.length))];
+          return { guestId, by, line, time: trip + rng.range(0.3, 3) };
+        }
+        // Arrival times between 8:15 and 12:00, weighted toward the morning.
+        const span = by === 'inn' ? 120 : 225;
+        return { guestId, by, time: 8 * 60 + 15 + Math.pow(rng.next(), 1.6) * span };
+      })
       .sort((a, b) => a.time - b.time);
   }
 
@@ -400,8 +439,9 @@ export class World {
   _baseDemand(usable, trails) {
     const size = Math.min(260, 18 + 26 * usable + 5 * trails);
     const price = this.rules.money ? priceDemand(this.ticketPrice, this.reputation) : 1;
-    const season = this.todayDemand.mult * weatherDemand(this) * (openBuildings(this, 'rink').length ? 1 + BUILDINGS.rink.demand : 1);
-    return Math.round(Math.min(480, size * this.rules.guests * reputationDemand(this.reputation) * price * season));
+    const bus = 1 + busDemand(this);
+    const season = this.todayDemand.mult * weatherDemand(this) * (openBuildings(this, 'rink').length ? 1 + BUILDINGS.rink.demand : 1) * bus;
+    return Math.round(Math.min(480 * bus, size * this.rules.guests * reputationDemand(this.reputation) * price * season));
   }
 
   /** End-of-evening sweep: finish town visits and count everyone's day. */
@@ -492,10 +532,23 @@ export class World {
 
   // ---------------------------------------------------------------- skiers
 
-  _spawn(guestId) {
+  _spawn(guestId, by = 'car', line = null) {
     const guest = this.guests.get(guestId);
     if (!guest) return;
     const rng = this.rng;
+    if (by === 'car') {
+      // A full lot turns drivers around. Regulars remember it.
+      if (this.stats.cars >= parkingCapacity(this)) {
+        if (!this.stats.parkingFull) this.notify('The parking lot is full. Late arrivals are turning around.', 'good');
+        this.stats.parkingFull += 1;
+        if (!guest.visits && !guest.named) this.guests.delete(guest.id);
+        else if (guest.lastMood != null) guest.lastMood = Math.max(0, guest.lastMood - 8);
+        return;
+      }
+      this.stats.cars += 1;
+    } else if (by === 'bus') {
+      this.stats.byBus += 1;
+    }
     const skier = {
       id: guest.id,
       guest,
@@ -532,6 +585,8 @@ export class World {
       if (deal < -0.25) skier.thoughts.push(`${money(this.ticketPrice)} for a lift ticket? Pricey.`);
       else if (deal > 0.2) skier.thoughts.push('What a bargain of a lift ticket!');
     }
+    skier.arrivedBy = by;
+    if (line) skier.busLine = line;
     guest.visits += 1;
     guest.lastDay = this.day;
     if (guest.visits === 1) this.stats.newGuests += 1;
@@ -565,6 +620,9 @@ export class World {
   planLift(a, b) {
     const plan = planLift(this.terrain, a, b);
     if (plan.ok) {
+      for (const end of [plan.lift.bottom, plan.lift.top]) {
+        if (inRect(lotRect(this.terrain, this.parking.tier, 0.5), end.x, end.z)) return { ok: false, error: 'That’s the parking lot. Put the station beside it.' };
+      }
       plan.cost = liftBuildCost(plan.lift.length);
       if (this.seasonsOn && !this.inSummer) {
         plan.winterPremium = true;
@@ -792,6 +850,7 @@ export class World {
     else if (target.kind === 'trail' && this.trails.has(target.id)) this.trails.get(target.id).name = name;
     else if (target.kind === 'skier' && this.guests.has(target.id)) Object.assign(this.guests.get(target.id), { name, named: true });
     else if (target.kind === 'building' && this.town.has(target.id)) this.town.get(target.id).name = name;
+    else if (target.kind === 'parking') this.parking.name = name;
     else if (target.kind === 'staff' && this.staff.list.some((p) => p.id === target.id)) this.staff.list.find((p) => p.id === target.id).name = name;
     else return null;
     return name;

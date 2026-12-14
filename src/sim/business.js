@@ -29,6 +29,7 @@ import {
 import { PASS_TICKETS, summerDemand } from './seasons.js';
 import { BUILDINGS } from './town.js';
 import { dailyWages } from './staff.js';
+import { BUS_LINES, PARKING_TIERS, busDailyCost, lotBlocker } from './transport.js';
 
 export function initEconomy(world) {
   const rules = world.rules || { money: true, startCash: STARTING_CASH };
@@ -58,6 +59,7 @@ export function resetLedger(world) {
     snowmaking: 0,
     wages: 0,
     townUpkeep: 0,
+    buses: 0,
     town: 0,
     lessons: 0,
     lodging: 0,
@@ -107,14 +109,19 @@ export function trailGroomingCost(trail) {
 }
 
 export function dailyCosts(world) {
-  let upkeep = LODGE_TIERS[world.lodge.tier].upkeep;
+  let upkeep = LODGE_TIERS[world.lodge.tier].upkeep + parkingUpkeep(world);
   for (const lift of world.lifts.values()) upkeep += liftUpkeep(lift);
   let grooming = 0;
   for (const trail of world.trails.values()) grooming += trailGroomingCost(trail);
   const loan = world.loan ? Math.min(world.loan.perDay, world.loan.remaining) : 0;
   const town = townUpkeep(world);
   const wages = world.staff ? dailyWages(world) : 0;
-  return { upkeep, grooming, loan, town, wages, total: upkeep + grooming + loan + town + wages };
+  const buses = busDailyCost(world);
+  return { upkeep, grooming, loan, town, wages, buses, total: upkeep + grooming + loan + town + wages + buses };
+}
+
+export function parkingUpkeep(world) {
+  return PARKING_TIERS[world.parking?.tier || 0].upkeep;
 }
 
 export function townUpkeep(world) {
@@ -166,6 +173,7 @@ export function upgradeOptions(world, target) {
   if (target.kind === 'lift') return liftOptions(world, world.lifts.get(target.id));
   if (target.kind === 'trail') return trailOptions(world, world.trails.get(target.id));
   if (target.kind === 'lodge') return lodgeOptions(world);
+  if (target.kind === 'parking') return parkingOptions(world);
   return [];
 }
 
@@ -251,6 +259,47 @@ function lodgeOptions(world) {
   ];
 }
 
+function parkingOptions(world) {
+  const P = world.parking;
+  const next = PARKING_TIERS[P.tier + 1];
+  if (!next) return [];
+  const blocked = lotBlocker(world, P.tier + 1);
+  return [
+    {
+      id: 'parking:up',
+      label: `Upgrade to a ${next.name.toLowerCase()}`,
+      detail: `${next.spaces} spaces (${PARKING_TIERS[P.tier].spaces} now). ${next.blurb}`,
+      cost: next.cost,
+      upkeep: next.upkeep - PARKING_TIERS[P.tier].upkeep,
+      locked: P.pending != null ? busyText(world) : lockReason(next, world) || (blocked ? `${blocked}. Move it first.` : null),
+      keepsOpen: true,
+    },
+  ];
+}
+
+/** Buy a bus line: a one-off setup cost, then a daily contract on ski days. */
+export function buyBusLine(world, id) {
+  const line = BUS_LINES[id];
+  if (!line) return { ok: false, error: 'No such bus line.' };
+  if (world.buses[id]) return { ok: false, error: 'You already run this line.' };
+  const locked = lockReason(line, world);
+  if (locked) return { ok: false, error: locked };
+  if (!spend(world, line.cost, 'building')) return { ok: false, error: `You need ${money(line.cost)} for this.` };
+  world.buses[id] = { on: true };
+  world.revision += 1;
+  return { ok: true };
+}
+
+export function setBusLine(world, id, on) {
+  if (!world.buses[id]) return;
+  world.buses[id].on = on;
+  world.revision += 1;
+}
+
+export function busLineLock(world, id) {
+  return lockReason(BUS_LINES[id], world);
+}
+
 function busyText(world) {
   return inSummer(world) ? 'Being upgraded this month' : 'Already upgrading overnight';
 }
@@ -283,6 +332,8 @@ export function buyUpgrade(world, target, optionId) {
       trail.closed = true;
       world.notify(`${trail.name} is closed for the rest of the day for work.`);
     }
+  } else if (target.kind === 'parking') {
+    world.parking.pending = world.parking.tier + 1;
   } else if (target.kind === 'lodge') {
     world.lodge.pending = world.lodge.tier + 1;
     if (!summer) {
@@ -347,6 +398,11 @@ function applyOvernight(world) {
     world.notify(world.lodge.name ? `${world.lodge.name} reopens as a ${LODGE_TIERS[world.lodge.tier].name.toLowerCase()}!` : `Your ${LODGE_TIERS[world.lodge.tier].name.toLowerCase()} is open!`, 'good');
   }
   world.lodge.closed = false;
+  if (world.parking?.pending != null) {
+    world.parking.tier = world.parking.pending;
+    world.parking.pending = null;
+    world.notify(`Your ${PARKING_TIERS[world.parking.tier].name.toLowerCase()} is open: ${PARKING_TIERS[world.parking.tier].spaces} spaces.`, 'good');
+  }
   world.refreshTrees();
 }
 
@@ -421,12 +477,13 @@ export function checkMilestones(world, summary) {
 /** Pay the day's bills, update reputation, research and milestones. Returns a finance report. */
 export function closeBooks(world) {
   const s = world.stats;
-  const costs = moneyOn(world) ? dailyCosts(world) : { upkeep: 0, grooming: 0, loan: 0, town: 0, wages: 0, total: 0 };
+  const costs = moneyOn(world) ? dailyCosts(world) : { upkeep: 0, grooming: 0, loan: 0, town: 0, wages: 0, buses: 0, total: 0 };
   world.cash -= costs.total;
   world.ledger.upkeep += costs.upkeep;
   world.ledger.grooming += costs.grooming;
   world.ledger.townUpkeep += costs.town;
   world.ledger.wages += costs.wages;
+  world.ledger.buses = (world.ledger.buses || 0) + costs.buses;
   world.ledger.loan += costs.loan;
   if (world.loan) {
     world.loan.remaining -= costs.loan;
@@ -435,7 +492,7 @@ export function closeBooks(world) {
 
   const L = world.ledger;
   const earned = L.tickets + L.food + L.town + L.lessons + L.lodging;
-  const running = L.upkeep + L.grooming + L.snowmaking + L.wages + L.townUpkeep;
+  const running = L.upkeep + L.grooming + L.snowmaking + L.wages + L.townUpkeep + (L.buses || 0);
   const income = earned + L.refunds;
   const spending = L.building + L.upgrades + L.research + running + L.loan;
   const operating = earned - running;
@@ -493,7 +550,7 @@ function checkBroke(world) {
 export function monthlyCosts(world) {
   let daily = LODGE_TIERS[world.lodge.tier].upkeep;
   for (const lift of world.lifts.values()) daily += liftUpkeep(lift);
-  daily += townUpkeep(world);
+  daily += townUpkeep(world) + parkingUpkeep(world);
   return Math.round(daily * SUMMER_UPKEEP_DAYS);
 }
 

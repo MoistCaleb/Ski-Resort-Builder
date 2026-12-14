@@ -2,6 +2,8 @@
 // lodging. Buildings are placed on the open valley floor (town land), facing the camera
 // like the parking lot. Pure logic: placement rules, costs and what each building does.
 
+import { lotReserve } from './transport.js';
+
 export const BUILDINGS = {
   cabin: {
     name: 'Staff cabin',
@@ -191,6 +193,8 @@ export function checkSpot(world, type, x, z) {
       return { ok: false, ...spot, error: valley ? 'Too steep or too close to the edge here. Find flat valley floor.' : 'Town buildings go in the valley below the base area.' };
     }
   }
+  const reserve = lotReserve(t);
+  if (overlaps(f, reserve)) return { ok: false, ...spot, error: 'Leave room here for the parking lot to grow.' };
   const road = world._road || (world._road = roadPoints(t));
   for (const p of samples(f)) {
     if (distToPolyline(road, p.x, p.z) < ROAD_CLEAR) return { ok: false, ...spot, error: 'Keep the road clear: build beside it.' };

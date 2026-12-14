@@ -39,6 +39,10 @@ What's in it so far (build steps 1 to 5 of the design):
   - Après bar and ice rink: guests stop on the way home, spend money and leave happier. The rink also draws a few more visitors. Summer-only project.
   - Inn (unlocked by 100 guests in a day): 16 rooms of overnight guests who pay $90 a night on top of their ski day, and fill some rooms in summer. Summer-only project.
   - Tap a building for its guests and takings today, or rename it; remove it with Remove.
+- **Parking and buses:** most guests drive (about 2.5 to a car) and stay all day, so the lot caps how many can come. Once it's full, late drivers turn around, and regulars remember it.
+  - Tap the lot to expand it: gravel lot (60 spaces) → paved lot (120, $10,000) → big lot (180, $22,000; unlocked by 100 guests in a day) → parking garage (300, $55,000; needs the Parking structures research, summer-only project). It grows sideways along the base area. Town buildings keep clear of that ground, and a lift station in the way blocks the expansion until you move it.
+  - Research **Bus contracts** to run bus lines from the lot's card: Valley shuttle (60 seats a day), City coach (150; after your first winter) and Airport express (220; at 4 stars). Each has a one-off setup cost and a fee per ski day, and can be paused. Riders need no parking: some always take the bus, and the overflow from a full lot rides it when there are seats. Each line also brings 5–12% more guests. Buses drive the access road to a stop by the lot through the morning and afternoon.
+  - Inn guests walk over from the inn and need no parking either.
 - **Rename anything:** the resort, every lift, trail, the lodge, town buildings, staff and any skier (the pencil on each card)
 - `?seed=123&map=alps` in the URL skips the title screen and opens that mountain directly
 - **Lifts:** tap the bottom station, then the top
@@ -66,6 +70,6 @@ npm run build    # static build in dist/
 
 ## Code layout
 
-- `src/sim/` is the simulation: terrain, lifts, trails, skiers and the clock. `save.js` turns a world into JSON and back (the terrain is regenerated from the map number). `seasons.js` is the calendar; `weather.js` is the weather, snowpack, trail surfaces and snowmaking; `staff.js` is hiring, housing and the daily rota; `town.js` is the town buildings and where they can go. `economy.js` holds every tunable price and unlock; `business.js` runs the money, upgrades, research, milestones and loan. Plain logic with no rendering code, so it can be carried over to Godot later.
+- `src/sim/` is the simulation: terrain, lifts, trails, skiers and the clock. `save.js` turns a world into JSON and back (the terrain is regenerated from the map number). `seasons.js` is the calendar; `weather.js` is the weather, snowpack, trail surfaces and snowmaking; `staff.js` is hiring, housing and the daily rota; `town.js` is the town buildings and where they can go; `transport.js` is the parking lot and bus lines. `economy.js` holds every tunable price and unlock; `business.js` runs the money, upgrades, research, milestones and loan. Plain logic with no rendering code, so it can be carried over to Godot later.
 - `src/render/` is the Three.js view, which reads the simulation state each frame.
 - `src/input/` handles touch and mouse gestures, and `src/ui/` the on-screen interface.

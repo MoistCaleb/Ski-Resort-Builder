@@ -725,3 +725,90 @@ test('staff and town survive a save; old saves get a crew', () => {
   const migrated = loadWorld(JSON.parse(JSON.stringify(old)));
   assert.ok(migrated.staff.list.some((p) => p.role === 'operator'));
 });
+
+// ---------------------------------------------------------------- parking and buses
+
+import { PARKING_TIERS, busPose, busStop, lotRect, lotReserve, parkingCapacity } from '../src/sim/transport.js';
+import { buyBusLine } from '../src/sim/business.js';
+
+test('a full parking lot turns late drivers around', () => {
+  const { w } = demoWorld();
+  w.rules.guests = 6; // far more guests than the gravel lot holds
+  w.nextDay();
+  const cap = parkingCapacity(w);
+  assert.equal(cap, PARKING_TIERS[0].spaces * 2.5);
+  runDay(w);
+  const s = w.lastSummary;
+  assert.ok(s.parkingFull > 0, 'some guests turned around');
+  assert.equal(s.cars, cap);
+  assert.ok(s.visitors <= cap + s.innGuests + s.byBus);
+});
+
+test('the lot expands overnight, unless something is in the way', () => {
+  const { w } = demoWorld();
+  w.cash = 100000;
+  let opt = upgradeOptions(w, { kind: 'parking' })[0];
+  assert.equal(opt.locked, null);
+  assert.ok(buyUpgrade(w, { kind: 'parking' }, opt.id).ok);
+  runDay(w);
+  w.nextDay();
+  assert.equal(w.parking.tier, 1);
+  assert.equal(parkingCapacity(w), PARKING_TIERS[1].spaces * 2.5);
+  // A lift station where the big lot would go blocks it.
+  const r = lotRect(w.terrain, 2);
+  const v = (r.v0 + 1) ;
+  const u = (r.u0 + r.u1) / 2;
+  const p = { x: (u + v) * Math.SQRT1_2, z: (u - v) * Math.SQRT1_2 };
+  const lift = w.addLift(p, { x: 60, z: 40 });
+  assert.ok(lift.ok, lift.error);
+  w.rules.unlockAll = true;
+  opt = upgradeOptions(w, { kind: 'parking' })[0];
+  assert.match(opt.locked, /where the lot would go/);
+});
+
+test('town buildings leave room for the lot to grow', () => {
+  const { w } = demoWorld();
+  const r = lotReserve(w.terrain);
+  const u = r.u1 + 2;
+  const p = { x: (u + r.v0 + 3) * Math.SQRT1_2, z: (u - r.v0 - 3) * Math.SQRT1_2 };
+  const plan = w.planBuilding('cabin', p);
+  assert.equal(plan.ok, false);
+});
+
+test('bus lines need research, bring riders who need no parking, and cost a daily fee', () => {
+  const { w } = demoWorld();
+  w.cash = 100000;
+  assert.equal(buyBusLine(w, 'shuttle').ok, false);
+  w.research.done.add('transit');
+  assert.ok(buyBusLine(w, 'shuttle').ok);
+  w.rules.guests = 6;
+  w.nextDay();
+  const busGuests = w.arrivals.filter((a) => a.by === 'bus');
+  assert.ok(busGuests.length > 0 && busGuests.length <= 60);
+  runDay(w);
+  const s = w.lastSummary;
+  assert.ok(s.byBus > 0);
+  assert.equal(s.finance.ledger.buses, 250);
+  // The bus is on the road in the morning and gone at night.
+  assert.ok(busPose(w.terrain, 0, 8 * 60 + 25));
+  assert.equal(busPose(w.terrain, 0, 20 * 60), null);
+  const stop = busStop(w.terrain);
+  assert.ok(w.terrain.isBaseArea(stop.x, stop.z) || w.terrain.isValley(stop.x, stop.z));
+});
+
+test('parking and buses survive a save; old saves get a paved lot', () => {
+  const { w } = demoWorld();
+  w.research.done.add('transit');
+  w.cash = 100000;
+  buyBusLine(w, 'shuttle');
+  w.parking.tier = 2;
+  const back = loadWorld(saveToJson(w));
+  assert.equal(back.parking.tier, 2);
+  assert.equal(back.buses.shuttle.on, true);
+  const data = serializeWorld(w);
+  delete data.state.parking;
+  delete data.state.buses;
+  const old = loadWorld(data);
+  assert.equal(old.parking.tier, 1);
+  assert.deepEqual(old.buses, {});
+});

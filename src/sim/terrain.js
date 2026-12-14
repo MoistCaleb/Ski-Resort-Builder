@@ -14,6 +14,46 @@ const smoothstep = (a, b, x) => {
   return t * t * (3 - 2 * t);
 };
 
+/**
+ * Map types: recipes for the generator. `classic` is the original mountain.
+ * height: summit height; steep: profile exponent (lower = steeper all the way down);
+ * ridge: how much peaks vary along the top; shoulders: how much the sides drop away;
+ * gully: fall-line ridges and gullies; lump: general bumpiness;
+ * trees: forest amount; treeline: fraction of the height trees grow up to.
+ */
+export const MAP_TYPES = {
+  classic: {
+    name: 'Classic peak',
+    blurb: 'One proud summit over a friendly bowl. A bit of everything.',
+    height: 62, steep: 1.55, ridge: 0.22, ridgeFreq: 2.2, shoulders: 0.32, gully: 11, lump: 3.2, trees: 1, treeline: 0.62,
+  },
+  big: {
+    name: 'Big mountain',
+    blurb: 'Tall and broad with long runs. Room for a huge resort.',
+    height: 80, steep: 1.35, ridge: 0.16, ridgeFreq: 1.8, shoulders: 0.2, gully: 14, lump: 3.6, trees: 0.9, treeline: 0.55,
+  },
+  hills: {
+    name: 'Gentle hills',
+    blurb: 'Low, rolling and wooded. Great for beginners, short on thrills.',
+    height: 32, steep: 1.9, ridge: 0.32, ridgeFreq: 3.2, shoulders: 0.22, gully: 6, lump: 3, trees: 1.5, treeline: 1.1,
+  },
+  ridge: {
+    name: 'Long ridge',
+    blurb: 'An even wall from side to side. Many parallel runs.',
+    height: 58, steep: 1.5, ridge: 0.08, ridgeFreq: 2.2, shoulders: 0.04, gully: 13, lump: 3, trees: 1, treeline: 0.62,
+  },
+  twin: {
+    name: 'Twin peaks',
+    blurb: 'Two summits with a saddle between. Lifts on both sides.',
+    height: 66, steep: 1.5, ridge: 0.1, ridgeFreq: 2.2, shoulders: 0.1, gully: 11, lump: 3.2, trees: 1, treeline: 0.6, twin: true,
+  },
+  alps: {
+    name: 'Steep alpine',
+    blurb: 'Jagged, rocky and high. Experts love it; beginners need care.',
+    height: 98, steep: 1.12, ridge: 0.3, ridgeFreq: 3, shoulders: 0.3, gully: 16, lump: 4.6, trees: 0.65, treeline: 0.42,
+  },
+};
+
 export class Terrain {
   /**
    * @param {object} opts
@@ -21,17 +61,19 @@ export class Terrain {
    * @param {number} [opts.resolution] grid cells per side
    * @param {number} [opts.size] world units per side
    */
-  constructor({ seed, resolution = 96, size = 160 }) {
+  constructor({ seed, type = 'classic', resolution = 96, size = 160, trees = true }) {
     this.seed = seed;
+    this.type = MAP_TYPES[type] ? type : 'classic';
+    this.shape = MAP_TYPES[this.type];
     this.resolution = resolution;
     this.size = size;
     this.cell = size / resolution;
-    this.maxHeight = 62;
+    this.maxHeight = this.shape.height;
     this.valleyStart = 0.74; // along-diagonal fraction where the valley floor begins
     const n = resolution + 1;
     this.heights = new Float32Array(n * n);
     this._generate();
-    this.trees = this._placeTrees();
+    this.trees = trees ? this._placeTrees() : [];
     this.base = this._placeBase();
   }
 
@@ -52,6 +94,7 @@ export class Terrain {
     const noiseC = createNoise2D(rand);
     const n = this.resolution + 1;
     const H = this.maxHeight;
+    const S = this.shape;
     // Ridge line: a few peaks along the top.
     const peakPhase = rand() * 100;
 
@@ -64,19 +107,23 @@ export class Terrain {
 
         // Concave profile: steep near the top, gentle near the bottom.
         const s = Math.min(1, Math.max(0, (u - 0.1) / (this.valleyStart - 0.1)));
-        let profile = Math.pow(1 - s, 1.55);
+        let profile = Math.pow(1 - s, S.steep);
 
         // Peaks along the ridge and lower shoulders at the edges.
-        const ridge = 0.78 + 0.22 * noiseA(v * 2.2 + peakPhase, 0.5);
-        const shoulders = 1 - 0.32 * v * v;
+        let ridge = 1 - S.ridge + S.ridge * noiseA(v * S.ridgeFreq + peakPhase, 0.5);
+        if (S.twin) {
+          const peak = (c) => Math.exp(-(((v - c) / 0.3) ** 2));
+          ridge *= 0.55 + 0.45 * Math.max(peak(-0.42), peak(0.42));
+        }
+        const shoulders = 1 - S.shoulders * v * v;
         let h = H * profile * ridge * shoulders;
 
         // Ridges and gullies that run down the fall line (stretched noise).
         const gully = fbm(noiseB, v * 3.6, u * 1.4, 3);
-        h += profile * 11 * gully;
+        h += profile * S.gully * gully;
 
         // General lumpiness, stronger higher up.
-        h += (0.25 + profile) * 3.2 * fbm(noiseC, x * 0.035, z * 0.035, 4);
+        h += (0.25 + profile) * S.lump * fbm(noiseC, x * 0.035, z * 0.035, 4);
 
         // Flatten the valley floor so there is room for the base and town.
         const valley = smoothstep(this.valleyStart - 0.06, this.valleyStart + 0.04, u);
@@ -196,7 +243,8 @@ export class Terrain {
     const rng = new Rng(this.seed ^ 0x9e3779b9);
     const noise = createNoise2D(rng.next);
     const trees = [];
-    const treeline = this.maxHeight * 0.62;
+    const treeline = this.maxHeight * this.shape.treeline;
+    const more = this.shape.trees - 1;
     const attempts = 9000;
     for (let k = 0; k < attempts; k++) {
       const x = rng.range(1, this.size - 1);
@@ -206,9 +254,9 @@ export class Terrain {
       if (this.slopeAt(x, z) > 40) continue;
       // Forests in clear patches with open meadows between, thinning toward the treeline.
       const patch = noise(x * 0.045, z * 0.045) + 0.35 * noise(x * 0.13 + 50, z * 0.13);
-      const edge = 0.12 + (h / treeline) * 0.35;
+      const edge = 0.12 + (h / treeline) * 0.35 - more * 0.22;
       if (patch < edge) continue;
-      const density = Math.min(0.9, (patch - edge) * 3.2);
+      const density = Math.min(0.9, (patch - edge) * 3.2 * (1 + more * 0.3));
       if (rng.next() > density) continue;
       trees.push({
         x,

@@ -25,7 +25,6 @@ import {
   upgradeOptions,
 } from './sim/business.js';
 import { METERS_PER_UNIT } from './sim/terrain.js';
-import { MINUTES_PER_SECOND } from './sim/clock.js';
 import { describeSkier, skierSummary } from './sim/skier.js';
 import { SKILL_LEVELS, skillLevelIndex } from './sim/guests.js';
 import { SceneView } from './render/scene.js';
@@ -36,6 +35,8 @@ import { Overlays } from './render/overlays.js';
 import { Snowfall, buildBase, setLodgeTier } from './render/baseView.js';
 import { Gestures } from './input/gestures.js';
 import { Hud, ICONS, esc } from './ui/hud.js';
+import { TitleScreen } from './ui/title.js';
+import { MAP_TYPES } from './sim/terrain.js';
 import '@fontsource/barlow/latin-400.css';
 import '@fontsource/barlow/latin-500.css';
 import '@fontsource/barlow/latin-600.css';
@@ -101,19 +102,54 @@ class Game {
     });
     window.addEventListener('resize', () => this.view?.resize());
 
+    this.title = new TitleScreen(document.getElementById('ui'), {
+      start: (setup) => this.startResort(setup),
+      resume: () => this.resume(),
+      help: () => this.showHelp(),
+    });
+
+    // ?seed=123 (optionally &map=alps) skips the title screen and opens a resort straight away.
     const params = new URLSearchParams(location.search);
-    this.newWorld(params.get('seed') || Math.floor(Math.random() * 1e9));
+    const seed = params.get('seed');
+    this.newWorld({ seed: seed || String(Math.floor(Math.random() * 1e6)), mapType: params.get('map') || 'classic' });
+    if (!seed) {
+      this.world.speed = 0;
+      this.title.showTitle();
+    }
     this.last = performance.now();
     this.hudTimer = 0;
     requestAnimationFrame((t) => this.frame(t));
-    this.showWelcome();
   }
 
   // ---------------------------------------------------------------- setup
 
-  newWorld(seed) {
-    this.world = new World(seed);
+  startResort(setup) {
+    this.title.hide();
+    this.hud.hideModal();
+    this.newWorld(setup);
+    this.hud.update(this.world); // fill the top bar first so the toast sits below it
+    this.hud.toast(`Welcome to ${this.world.resortName}!`, 'good', 3200);
+  }
+
+  resume() {
+    this.title.hide();
+    this.world.speed = this.speedBeforeTitle || 1;
+  }
+
+  goToTitle() {
+    this.hud.hideModal();
+    this.clearSelection();
+    this.speedBeforeTitle = this.world.speed || 1;
+    this.world.speed = 0;
+    this.title.canResume = !this.world.gameOver;
+    this.title.showTitle();
+  }
+
+  /** setup: {seed, mapType, resortName, rules} */
+  newWorld(setup) {
+    this.world = new World(setup.seed, setup);
     this.world.speed = 1;
+    this.resortTab = this.world.rules.money ? 'money' : 'research';
     if (!this.view) this.view = new SceneView(this.canvas, this.world.terrain.size);
     const scene = this.view.scene;
     if (this.root) {
@@ -139,9 +175,11 @@ class Game {
     this.treeRevision = this.world.revision;
 
     const portrait = window.innerHeight > window.innerWidth;
-    this.view.zoom = portrait ? 1.45 : 1.1;
+    // Taller mountains start a little further out so the summit fits.
+    const tall = Math.min(1, (70 / terrain.maxHeight) ** 0.8);
+    this.view.zoom = (portrait ? 1.45 : 1.1) * tall;
     // Frame the mountain with the base area in view above the tool bar.
-    this.view.target.set(terrain.size * 0.57, 12, terrain.size * 0.57);
+    this.view.target.set(terrain.size * 0.57, 12 * (terrain.maxHeight / 62), terrain.size * 0.57);
     this.view.updateCamera();
     this.selection = null;
     this.follow = false;
@@ -345,13 +383,13 @@ class Game {
        </div>
        <div class="row"><span>From</span><b>${esc(startText)}</b></div>
        <div class="row"><span>To</span><b>${esc(endText)}</b></div>
-       <div class="row"><span>Cost${plan.trees ? ` (clears ${plan.trees} trees)` : ''}</span><b>${money(plan.cost)}</b></div>
-       <div class="row"><span>Grooming</span><b>${money(GROOMING[1].cost(r.length))}/day</b></div>
+       ${this.world.rules.money ? `<div class="row"><span>Cost${plan.trees ? ` (clears ${plan.trees} trees)` : ''}</span><b>${money(plan.cost)}</b></div>
+       <div class="row"><span>Grooming</span><b>${money(GROOMING[1].cost(r.length))}/day</b></div>` : ''}
        ${this.affordNote(plan.cost)}`,
       [
         { label: 'Cancel', kind: 'ghost', onClick: () => this.clearDraft() },
         { label: 'Undo', kind: 'ghost', onClick: () => this.undoStroke() },
-        { label: `Build ${money(plan.cost)}`, kind: 'primary', onClick: () => this.confirmTrail() },
+        { label: this.world.rules.money ? `Build ${money(plan.cost)}` : 'Build trail', kind: 'primary', onClick: () => this.confirmTrail() },
       ],
       { closable: false },
     );
@@ -436,16 +474,16 @@ class Game {
        <div class="stats">
          <div class="stat"><b>${m(lift.length)}</b><span>Length</span></div>
          <div class="stat"><b>${m(lift.vertical)}</b><span>Vertical</span></div>
-         <div class="stat"><b>${Math.round(lift.rideSeconds * MINUTES_PER_SECOND)} min</b><span>Ride</span></div>
+         <div class="stat"><b>${Math.round(lift.rideSeconds * this.world.minutesPerSecond)} min</b><span>Ride</span></div>
        </div>
        <div class="row"><span>Towers</span><b>${lift.towers.length - 2}</b></div>
-       <div class="row"><span>Cost</span><b>${money(plan.cost)}</b></div>
-       <div class="row"><span>Upkeep</span><b>${money(plan.upkeep)}/day</b></div>
+       ${this.world.rules.money ? `<div class="row"><span>Cost</span><b>${money(plan.cost)}</b></div>
+       <div class="row"><span>Upkeep</span><b>${money(plan.upkeep)}/day</b></div>` : ''}
        ${inValley ? '' : '<div class="warn">This bottom station is outside the shaded base area, so guests can’t walk to it. Skiers will only reach it by a trail that ends there.</div>'}
        ${this.affordNote(plan.cost)}`,
       [
         { label: 'Cancel', kind: 'ghost', onClick: () => this.cancelPending() },
-        { label: `Build ${money(plan.cost)}`, kind: 'primary', onClick: () => this.confirmLift() },
+        { label: this.world.rules.money ? `Build ${money(plan.cost)}` : 'Build lift', kind: 'primary', onClick: () => this.confirmLift() },
       ],
       { closable: false },
     );
@@ -530,7 +568,7 @@ class Game {
     if (!thing) return;
     const refund = Math.round((thing.buildCost || 0) * REMOVE_REFUND);
     this.hud.showCard(
-      `<h2>Remove ${esc(thing.name)}?</h2><div class="sub">Skiers on it will walk back to the base. You get ${money(refund)} back from salvage.</div>`,
+      `<h2>Remove ${esc(thing.name)}?</h2><div class="sub">Skiers on it will walk back to the base.${this.world.rules.money ? ` You get ${money(refund)} back from salvage.` : ''}</div>`,
       [
         { label: 'Keep it', kind: 'ghost', onClick: () => this.clearSelection() },
         {
@@ -583,14 +621,24 @@ class Game {
     } else if (sel.kind === 'lodge') {
       body = this.lodgeCard();
     }
-    if (fresh) this.hud.showCard(body, buttons, { actions: this.actionsFor(sel) });
+    if (fresh) this.hud.showCard(body, buttons, { actions: this.actionsFor(sel), rename: () => this.renameSelection() });
     else this.hud.updateCardBody(body);
   }
 
   // ---------------------------------------------------------------- upgrades
 
+  /** A price, or "Free" in free play. */
+  price(n) {
+    return this.world.rules.money ? money(n) : 'Free';
+  }
+
+  /** A "$X/day" running cost, or nothing in free play. */
+  perDay(n) {
+    return this.world.rules.money ? `${money(n)}/day` : '';
+  }
+
   affordNote(cost) {
-    if (this.world.cash >= cost) return '';
+    if (!this.world.rules.money || this.world.cash >= cost) return '';
     return `<div class="warn">You have ${money(this.world.cash)}. You need ${money(cost - this.world.cash)} more.</div>`;
   }
 
@@ -607,7 +655,7 @@ class Game {
         const lock = groomingLock(w, i);
         const cost = g.cost(trail.length);
         html += `<button data-act="groom" data-level="${i}" class="${trail.grooming === i ? 'on' : ''}" ${lock ? 'disabled' : ''} title="${esc(lock || '')}">
-          ${esc(g.name)}<small>${lock ? ICONS.lock : ''}${cost ? `${money(cost)}/day` : 'Free'}</small></button>`;
+          ${esc(g.name)}<small>${lock ? ICONS.lock : ''}${cost && w.rules.money ? `${money(cost)}/day` : i === 0 ? 'Bumpy' : i === 1 ? 'Some' : 'Every night'}</small></button>`;
       });
       html += '</div>';
       const lock = groomingLock(w, 2);
@@ -618,12 +666,12 @@ class Game {
     if (options.length) {
       html += `<div class="section-title">Upgrades</div>`;
       for (const o of options) {
-        const short = !o.locked && w.cash < o.cost;
+        const short = !o.locked && w.rules.money && w.cash < o.cost && w.rules.broke !== 'debt';
         const note = o.locked
           ? `<small class="lock">${ICONS.lock}${esc(o.locked)}</small>`
-          : `<small>${esc(o.detail)}${o.upkeep > 0 ? ` +${money(o.upkeep)}/day upkeep.` : ''} Closes it for the rest of today.</small>`;
+          : `<small>${esc(o.detail)}${o.upkeep > 0 && w.rules.money ? ` +${money(o.upkeep)}/day upkeep.` : ''} Closes it for the rest of today.</small>`;
         html += `<div class="upgrade"><div class="what"><b>${esc(o.label)}</b>${note}</div>
-          <button class="buy" data-act="buy" data-opt="${esc(o.id)}" ${o.locked || short ? 'disabled' : ''}>${money(o.cost)}</button></div>`;
+          <button class="buy" data-act="buy" data-opt="${esc(o.id)}" ${o.locked || short ? 'disabled' : ''}>${w.rules.money ? money(o.cost) : 'Build'}</button></div>`;
       }
     } else if (sel.kind === 'lift' || sel.kind === 'lodge') {
       html += `<div class="good-note">${ICONS.check}<span>Fully upgraded.</span></div>`;
@@ -660,6 +708,9 @@ class Game {
       w.ticketPrice = Math.max(10, Math.min(150, w.ticketPrice + Number(data.step)));
       return this.refreshResort();
     }
+    if (act === 'menu-rename') return this.renameDialog({ kind: 'resort' }, w.resortName, () => this.openMenu());
+    if (act === 'menu-help') return this.showHelp();
+    if (act === 'menu-title') return this.goToTitle();
     if (act === 'research') {
       if (!this.confirmTap(el)) return;
       const res = startResearch(w, data.id);
@@ -745,7 +796,7 @@ class Game {
       <div class="row"><span>To</span><b>${esc(this.describeAttach(trail.end, 'end'))}</b></div>
       <div class="row"><span>Branches and lift stops</span><b>${exits.length}</b></div>
       <div class="row"><span>Skiing it now</span><b>${this.world.skiersOnTrail(trail.id)}${trail.crowd > 3 ? ' · crowded!' : ''}</b></div>
-      <div class="row"><span>Grooming</span><b>${esc(GROOMING[trail.grooming].name)} · ${money(trailGroomingCost(trail))}/day</b></div>
+      <div class="row"><span>Grooming</span><b>${esc(GROOMING[trail.grooming].name)}${this.world.rules.money ? ` · ${money(trailGroomingCost(trail))}/day` : ''}</b></div>
       ${this.trailFeatures(trail)}
       ${trail.pending ? `<div class="status">Closed today for work. Reopens tomorrow morning.</div>` : ''}
       ${warnings.map((w) => `<div class="warn">${esc(w)}</div>`).join('')}`;
@@ -773,12 +824,12 @@ class Game {
       <div class="stats">
         <div class="stat"><b>${m(lift.length)}</b><span>Length</span></div>
         <div class="stat"><b>${m(lift.vertical)}</b><span>Vertical</span></div>
-        <div class="stat"><b>${Math.round(lift.rideSeconds * MINUTES_PER_SECOND)} min</b><span>Ride</span></div>
+        <div class="stat"><b>${Math.round(lift.rideSeconds * this.world.minutesPerSecond)} min</b><span>Ride</span></div>
       </div>
       <div class="row"><span>In line</span><b>${lift.queue.length} ${lift.queue.length ? `· ~${Math.round(wait)} min wait` : ''}</b></div>
       <div class="row"><span>Riding now</span><b>${w.ridersOnLift(lift.id)}</b></div>
       <div class="row"><span>Trails from the top</span><b>${tops.length}</b></div>
-      <div class="row"><span>Upkeep</span><b>${money(LIFT_ECON[lift.type].upkeep)}/day</b></div>
+      ${this.world.rules.money ? `<div class="row"><span>Upkeep</span><b>${money(LIFT_ECON[lift.type].upkeep)}/day</b></div>` : ''}
       ${lift.pending ? `<div class="status">Closed today for its upgrade. Reopens tomorrow as a ${esc(LIFT_TYPES[lift.pending].name)}.</div>` : ''}
       ${warnings.map((x) => `<div class="warn">${esc(x)}</div>`).join('')}`;
   }
@@ -789,31 +840,32 @@ class Game {
     let inside = 0;
     for (const s of w.skiers.values()) if (s.state === 'lodge') inside++;
     const full = w.stats.lodgeFull || 0;
-    return `<h2>${esc(tier.name)}</h2>
-      <div class="sub">Where guests warm up and buy lunch</div>
+    return `<h2>${esc(w.lodge.name || tier.name)}</h2>
+      <div class="sub">${w.lodge.name ? `${esc(tier.name)} · ` : ''}Where guests warm up and buy lunch</div>
       <div class="stats">
         <div class="stat"><b>${inside}/${tier.seats}</b><span>Seats used</span></div>
         <div class="stat"><b>${w.stats.lunches || 0}</b><span>Lunches today</span></div>
-        <div class="stat"><b>${money(tier.spend)}</b><span>Per lunch</span></div>
+        <div class="stat"><b>${w.rules.money ? money(tier.spend) : tier.mood ? `+${tier.mood}` : '–'}</b><span>${w.rules.money ? 'Per lunch' : 'Mood boost'}</span></div>
       </div>
-      <div class="row"><span>Upkeep</span><b>${money(tier.upkeep)}/day</b></div>
+      ${w.rules.money ? `<div class="row"><span>Upkeep</span><b>${money(tier.upkeep)}/day</b></div>` : ''}
       ${w.lodge.pending != null ? `<div class="status">Closed today while it becomes a ${esc(LODGE_TIERS[w.lodge.pending].name.toLowerCase())}.</div>` : ''}
       ${full ? `<div class="warn">${full} guest${full === 1 ? '' : 's'} couldn’t get a seat today.</div>` : ''}`;
   }
 
   // ---------------------------------------------------------------- menus
 
-  showWelcome() {
-    this.world.speed = 0;
+  showHelp() {
+    const wasRunning = this.world.speed;
+    if (!this.title.open) this.world.speed = 0;
     this.hud.showModal(
-      `<div class="poster">${posterSvg()}</div>
-       <h1>Ski Resort Builder</h1>
-       <p>A fresh mountain, an empty valley, and skiers on the way.</p>
+      `<h2>How to play</h2>
+       <p>Build a ski resort on a fresh mountain and keep your guests happy.</p>
        <ol>
-         <li><span><b>Lift:</b> tap the valley, then tap up the mountain.</span></li>
-         <li><span><b>Trail:</b> drag from the lift top back down to the valley. The slope sets its color.</span></li>
-         <li><span>Every guest buys a ticket. Tap the red <b>lift ticket</b> up top for prices, research and goals.</span></li>
-         <li><span>Tap a lift, trail or the lodge to <b>upgrade</b> it.</span></li>
+         <li><span><b>Lift:</b> tap the valley, then tap up the mountain. Guests walk to lifts in the shaded base area.</span></li>
+         <li><span><b>Trail:</b> drag from the lift top back down to the valley. Lift your finger to move the camera, then carry on from the ring.</span></li>
+         <li><span>The slope sets each trail’s color. Skiers pick runs that suit them and get better each visit.</span></li>
+         <li><span>Tap a lift, trail, the lodge or a skier for details, to <b>upgrade</b> it, or to <b>rename</b> it with the pencil.</span></li>
+         <li><span>Tap the red <b>lift ticket</b> up top for money, research and goals.</span></li>
        </ol>
        <div class="legend">
          <span><i class="sym green"></i>Under 14°</span>
@@ -821,21 +873,73 @@ class Game {
          <span><i class="sym black"></i>Under 31°</span>
          <span><i class="sym double"></i>Steeper</span>
        </div>`,
-      [{ label: 'Start building', kind: 'primary', onClick: () => { this.hud.hideModal(); this.world.speed = 1; } }],
+      [{ label: 'Got it', kind: 'primary', onClick: () => { this.hud.hideModal(); if (!this.title.open) this.world.speed = wasRunning || 1; } }],
     );
   }
 
   openMenu() {
+    const w = this.world;
+    const prevSpeed = w.speed;
+    w.speed = 0;
+    const r = w.rules;
+    const type = MAP_TYPES[w.mapType]?.name || 'Classic peak';
+    this.hud.showModal(
+      `<h2>${esc(w.resortName)}</h2>
+       <div class="sub">${esc(type)} · map ${esc(w.seedText)} · ${r.money ? 'Tycoon' : 'Free play'}</div>
+       <div class="menu-list">
+         <button class="btn" data-act="menu-rename">Rename resort</button>
+         <button class="btn" data-act="menu-help">How to play</button>
+         <button class="btn" data-act="menu-title">Main menu</button>
+       </div>`,
+      [{ label: 'Resume', kind: 'primary', onClick: () => { this.hud.hideModal(); this.world.speed = prevSpeed || 1; } }],
+    );
+    this.menuResumeSpeed = prevSpeed || 1;
+  }
+
+  /** Ask for a new name. target: {kind, id?}. */
+  renameDialog(target, current, after) {
     const prevSpeed = this.world.speed;
     this.world.speed = 0;
+    const done = (save) => {
+      if (save) {
+        const name = this.world.rename(target, document.getElementById('rename-input')?.value);
+        if (!name) return this.hud.toast('Type a name first.', 'error');
+      }
+      this.hud.hideModal();
+      this.world.speed = prevSpeed;
+      after?.();
+    };
+    const what = { resort: 'your resort', lift: 'this lift', trail: 'this trail', lodge: 'the lodge', skier: 'this guest' }[target.kind];
     this.hud.showModal(
-      `<h2>Menu</h2><p>Mountain seed: <b>${this.world.seed}</b></p>`,
+      `<h2>Rename ${esc(what)}</h2>
+       <label class="field-label" for="rename-input">New name</label>
+       <div class="field"><input id="rename-input" maxlength="32" autocomplete="off" spellcheck="false" value="${esc(current)}"></div>`,
       [
-        { label: 'New mountain', kind: 'danger', onClick: () => { this.hud.hideModal(); this.newWorld(Math.floor(Math.random() * 1e9)); } },
-        { label: 'How to play', kind: 'ghost', onClick: () => this.showWelcome() },
-        { label: 'Resume', kind: 'primary', onClick: () => { this.hud.hideModal(); this.world.speed = prevSpeed || 1; } },
+        { label: 'Cancel', kind: 'ghost', onClick: () => done(false) },
+        { label: 'Save', kind: 'primary', onClick: () => done(true) },
       ],
     );
+    const input = document.getElementById('rename-input');
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') done(true);
+      if (e.key === 'Escape') done(false);
+    });
+    input.focus();
+    input.select();
+  }
+
+  renameSelection() {
+    const sel = this.selection;
+    if (!sel) return;
+    const w = this.world;
+    let current = '';
+    if (sel.kind === 'lift') current = w.lifts.get(sel.id)?.name;
+    else if (sel.kind === 'trail') current = w.trails.get(sel.id)?.name;
+    else if (sel.kind === 'lodge') current = w.lodge.name || LODGE_TIERS[w.lodge.tier].name;
+    else if (sel.kind === 'skier') current = w.guests.get(sel.id)?.name;
+    this.renameDialog(sel, current || '', () => {
+      if (this.selection === sel) this.showInfoCard(true);
+    });
   }
 
   showSummary() {
@@ -864,12 +968,13 @@ class Game {
       const l = f.loanEvent;
       notes.push(`<div class="warn"><b>You ran out of money!</b> The bank gave you a one-time rescue loan of ${money(l.amount)}. You’ll repay ${money(l.owed)} at ${money(l.perDay)} a day for ${l.days} days. If you go broke again, the resort closes.</div>`);
     }
-    if (f.gameOver) notes.push(`<div class="warn"><b>Bankrupt.</b> You ran out of money a second time and the bank has taken the resort.</div>`);
+    if (f.gameOver) notes.push(`<div class="warn"><b>Bankrupt.</b> You ran out of money${w.loanUsed && w.rules.broke === 'loan' ? ' a second time' : ''} and the bank has taken the resort.</div>`);
     const buttons = f.gameOver
-      ? [{ label: 'New mountain', kind: 'primary', onClick: () => { this.hud.hideModal(); this.newWorld(Math.floor(Math.random() * 1e9)); this.world.speed = 1; } }]
+      ? [{ label: 'Main menu', kind: 'primary', onClick: () => this.goToTitle() }]
       : [{ label: `Start day ${s.day + 1}`, kind: 'primary', onClick: () => { this.hud.hideModal(); this.world.nextDay(); this.summaryShown = false; } }];
     this.hud.showModal(
       `<h2>Day ${s.day} wrap-up</h2>
+       <div class="sub">${esc(w.resortName)}</div>
        <div class="stats">
          <div class="stat"><b>${s.visitors}</b><span>Visitors</span></div>
          <div class="stat"><b>${s.runs}</b><span>Runs</span></div>
@@ -881,7 +986,7 @@ class Game {
        <div class="row"><span>Injuries</span><b>${s.injuries}</b></div>
        <div class="row"><span>Longest wait</span><b>${Math.round(s.longestWait)} min</b></div>
        <div class="row"><span>Reputation${repDelta >= 0.05 ? ', rising' : repDelta <= -0.05 ? ', falling' : ''}</span><b>${starsHtml(f.reputation)}</b></div>
-       <div class="section-title">The books</div>
+       ${w.rules.money ? `<div class="section-title">The books</div>
        <div class="ledger">
          ${line('Lift tickets', L.tickets, 1)}
          ${line('Lunch sales', L.food, 1)}
@@ -894,7 +999,7 @@ class Game {
          ${line('Loan repayment', L.loan, -1)}
          <div class="row total"><span>Day total</span><b class="${f.profit >= 0 ? 'pos' : 'neg'}">${f.profit >= 0 ? '+' : '−'}${money(Math.abs(f.profit))}</b></div>
          <div class="row"><span>Cash</span><b>${money(f.cash)}</b></div>
-       </div>
+       </div>` : ''}
        ${notes.join('')}
        ${f.gameOver ? '' : tips.map((t) => `<div class="tip">${esc(t)}</div>`).join('')}`,
       buttons,
@@ -930,6 +1035,7 @@ class Game {
     const w = this.world;
     const tab = this.resortTab;
     const tabs = [['money', 'Money'], ['research', 'Research'], ['goals', 'Goals']]
+      .filter(([id]) => id !== 'money' || w.rules.money)
       .map(([id, label]) => `<button data-act="tab" data-tab="${id}" class="${tab === id ? 'on' : ''}">${label}</button>`)
       .join('');
     let body = '';
@@ -967,7 +1073,8 @@ class Game {
           ${c.loan ? `<div class="row"><span>Loan repayment</span><b>${money(c.loan)}</b></div>` : ''}
           <div class="row total"><span>Total</span><b>${money(c.total)}</b></div>
         </div>
-        ${w.loan ? `<div class="warn">Rescue loan: ${money(w.loan.remaining)} left to repay. Going broke again closes the resort.</div>` : w.loanUsed ? '' : `<div class="sub" style="margin-top:8px">If you run out of money, the bank will rescue you once.</div>`}`;
+        ${w.loan ? `<div class="warn">Rescue loan: ${money(w.loan.remaining)} left to repay. Going broke again closes the resort.</div>` : ''}
+        <div class="sub" style="margin-top:8px">${{ loan: w.loanUsed ? 'You’ve used your one rescue loan.' : 'If you run out of money, the bank will rescue you once.', gameover: 'If you run out of money, the resort closes.', debt: 'Your cash can go below zero; the bank is patient.' }[w.rules.broke]}</div>`;
     } else if (tab === 'research') {
       body = `<div class="sub">One project at a time. You pay up front, and it finishes at the end of a day.</div>`;
       for (const r of researchList(w)) {
@@ -976,9 +1083,9 @@ class Game {
         if (r.status === 'done') right = `<button class="buy done" disabled>${ICONS.check}Done</button>`;
         else if (r.status === 'active') right = `<button class="buy" disabled>${r.daysLeft} day${r.daysLeft === 1 ? '' : 's'} left</button>`;
         else {
-          const short = !r.locked && w.cash < r.cost;
+          const short = !r.locked && w.rules.money && w.cash < r.cost && w.rules.broke !== 'debt';
           if (r.locked) note += `<small class="lock">${ICONS.lock}${esc(r.locked)}</small>`;
-          right = `<button class="buy" data-act="research" data-id="${r.id}" ${r.locked || short ? 'disabled' : ''}>${money(r.cost)}</button>`;
+          right = `<button class="buy" data-act="research" data-id="${r.id}" ${r.locked || short ? 'disabled' : ''}>${w.rules.money ? money(r.cost) : 'Start'}</button>`;
         }
         body += `<div class="upgrade"><div class="what"><b>${esc(r.name)}</b><small>${note}</small></div>${right}</div>`;
       }
@@ -991,7 +1098,7 @@ class Game {
         body += `<div class="goal ${ok ? 'done' : ''}"><i>${ok ? ICONS.flag : ''}</i><div>${esc(m.name)}${m.unlocks ? `<small>Unlocks: ${esc(m.unlocks)}</small>` : ''}</div></div>`;
       }
     }
-    return `<h2>Your resort</h2><div class="tabs">${tabs}</div>${body}`;
+    return `<h2>${esc(w.resortName)}</h2><div class="tabs">${tabs}</div>${body}`;
   }
 
   // ---------------------------------------------------------------- loop
@@ -999,6 +1106,11 @@ class Game {
   frame(now) {
     const dt = Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
+    if (this.title.open) {
+      // The title screen covers everything: don't spend battery drawing the mountain.
+      requestAnimationFrame((t) => this.frame(t));
+      return;
+    }
     const w = this.world;
     w.update(dt);
 
@@ -1063,47 +1175,6 @@ Game.prototype.pumpEvents = function pumpEvents(dt) {
     this.toastTimer = 3.2;
   }
 };
-
-/** The welcome poster: a painted trail map, lit from the upper left. */
-function posterSvg() {
-  const trees = [];
-  for (let i = 0; i < 46; i++) {
-    const x = ((i * 37.3) % 410) - 5;
-    const y = 200 + ((i * 13) % 23);
-    if (x > 168 && x < 236 && y < 214) continue; // keep the base area open
-    trees.push({ x, y, h: 12 + ((i * 7) % 7), c: i % 3 ? '#24584a' : '#2f6e57' });
-  }
-  trees.sort((a, b) => a.y - b.y); // back to front
-  const pines = trees.map(
-    ({ x, y, h, c }) =>
-      `<path d="M${x} ${y - h}L${x - h * 0.42} ${y}H${x + h * 0.42}Z" fill="${c}"/><path d="M${x} ${y - h}L${x - 2.6} ${y - h + 6}H${x + 2.6}Z" fill="#f4f7fb"/>`,
-  );
-  const towers = [0.15, 0.35, 0.55, 0.75].map((t) => {
-    const x = 196 + 8 * t;
-    const y = 212 - 152 * t;
-    return `<path d="M${x} ${y}v7" stroke="#1d1a22" stroke-width="2"/>`;
-  });
-  return `<svg viewBox="0 0 400 228" role="img" aria-label="A snowy mountain with green, blue and black trails and a red chairlift">
-    <defs><linearGradient id="psky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5e9fe2"/><stop offset="1" stop-color="#cfe5f7"/></linearGradient></defs>
-    <rect width="400" height="228" fill="url(#psky)"/>
-    <circle cx="332" cy="46" r="20" fill="#fff6dc"/>
-    <path d="M0 160L52 108L92 132L140 88L176 116L250 84L300 120L346 92L400 128V228H0Z" fill="#b6cbe7"/>
-    <path d="M140 88L176 116L160 130ZM250 84L300 120L270 132ZM346 92L400 128V150Z" fill="#9db6da"/>
-    <path d="M14 228L118 120L148 136L210 40L262 108L292 96L400 204V228Z" fill="#f6f9fd"/>
-    <path d="M210 40L262 108L292 96L400 204V228H246C236 170 226 104 210 40Z" fill="#c2cde7"/>
-    <path d="M118 120L148 136L130 176C126 152 124 136 118 120Z" fill="#dbe3f2"/>
-    <path d="M210 40L196 70L205 64L214 76Z" fill="#fff"/>
-    <path d="M211 46C214 90 222 132 230 206" fill="none" stroke="#1d1a22" stroke-width="3.6" stroke-linecap="round"/>
-    <path d="M206 52C182 86 206 116 178 146S146 186 166 208" fill="none" stroke="#2c6bd6" stroke-width="3.6" stroke-linecap="round"/>
-    <path d="M146 138C118 158 170 172 128 192S96 214 120 222" fill="none" stroke="#2e8b4e" stroke-width="3.6" stroke-linecap="round"/>
-    <path d="M196 212L204 60" stroke="#e03c31" stroke-width="2.4"/>
-    ${towers.join('')}
-    <path d="M0 214C80 204 140 210 200 214S330 206 400 212V228H0Z" fill="#fbfdff"/>
-    ${pines.join('')}
-    <path d="M182 216h22v-9h-22z" fill="#8a5a3c"/><path d="M179 208L193 199L207 208Z" fill="#e03c31"/><path d="M186 205L193 200.5L200 205Z" fill="#fff"/>
-    <path d="M190 216v-5h4v5z" fill="#3b2a20"/>
-  </svg>`;
-}
 
 function starsHtml(v) {
   const full = Math.round(v);

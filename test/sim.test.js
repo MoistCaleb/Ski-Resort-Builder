@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { World } from '../src/sim/world.js';
 import { buyUpgrade, startResearch, upgradeOptions } from '../src/sim/business.js';
-import { Terrain } from '../src/sim/terrain.js';
+import { MAP_TYPES, Terrain } from '../src/sim/terrain.js';
 import { buildPath, difficultyForSlope, rateTrail, resample } from '../src/sim/network.js';
 
 /** A small resort on seed 1: one lift from the valley and one trail back down. */
@@ -204,4 +204,57 @@ test('a higher ticket price draws fewer guests', () => {
   b.ticketPrice = 120;
   const usable = 1;
   assert.ok(b._baseDemand(usable, 1) < a._baseDemand(usable, 1));
+});
+
+// ---------------------------------------------------------------- setup options
+
+test('every map type makes a mountain with a usable base area', () => {
+  for (const type of Object.keys(MAP_TYPES)) {
+    const t = new Terrain({ seed: 7, type });
+    const lodge = t.base.lodge;
+    assert.ok(t.isBaseArea(lodge.x - 8, lodge.z - 8), type);
+    assert.ok(t.heightAt(30, 30) > t.heightAt(140, 140) + 10, type);
+  }
+});
+
+test('free play builds without spending and sends no bills', () => {
+  const w = new World(1, { rules: { money: false } });
+  assert.ok(w.addLift({ x: 128, z: 128 }, { x: 60, z: 60 }).ok);
+  assert.equal(w.cash, 0);
+  while (w.phase === 'running') w.update(0.25);
+  assert.equal(w.cash, 0);
+  assert.ok(!w.gameOver);
+});
+
+test('rules: all unlocked, no injuries, keep going when broke', () => {
+  const w = new World(1, { rules: { unlockAll: true, injuries: false, broke: 'debt' } });
+  const lift = w.addLift({ x: 128, z: 128 }, { x: 60, z: 60 }).lift;
+  const pts = [];
+  for (let k = 0; k <= 60; k++) {
+    const f = k / 60;
+    pts.push({ x: 60 + 72 * f + Math.sin(f * 9) * 6, z: 60 + 74 * f - Math.sin(f * 9) * 6 });
+  }
+  w.addTrail(pts);
+  lift.type = 'hsquad';
+  assert.equal(upgradeOptions(w, { kind: 'lift', id: lift.id })[0].locked, null);
+  w.cash = -50000;
+  while (w.phase === 'running') w.update(0.25);
+  assert.equal(w.lastSummary.injuries, 0);
+  assert.ok(!w.gameOver && w.cash < 0 && !w.loan);
+});
+
+test('anything can be renamed', () => {
+  const { w, lift, trail } = demoWorld();
+  assert.equal(w.rename({ kind: 'lift', id: lift.id }, '  The   Old Double '), 'The Old Double');
+  assert.equal(lift.name, 'The Old Double');
+  w.rename({ kind: 'trail', id: trail.id }, 'Grandma’s Way');
+  w.rename({ kind: 'lodge' }, 'Fondue Hut');
+  w.rename({ kind: 'resort' }, 'Moose Mountain');
+  assert.equal(trail.name, 'Grandma’s Way');
+  assert.equal(w.lodge.name, 'Fondue Hut');
+  assert.equal(w.resortName, 'Moose Mountain');
+  assert.equal(w.rename({ kind: 'lift', id: lift.id }, '   '), null);
+  const guest = [...w.guests.values()][0];
+  w.rename({ kind: 'skier', id: guest.id }, 'Big Steve');
+  assert.equal(guest.name, 'Big Steve');
 });

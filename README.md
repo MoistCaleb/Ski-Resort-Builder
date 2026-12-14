@@ -6,7 +6,9 @@ A cozy, low-poly isometric ski resort tycoon for mobile. See [DESIGN.md](DESIGN.
 
 What's in it so far (build steps 1 and 2 of the design):
 
-- A freshly generated mountain each game (`?seed=123` in the URL to replay one)
+- **Title screen and new-resort setup:** name your resort, pick one of six map types (classic peak, big mountain, gentle hills, long ridge, twin peaks, steep alpine) with a live preview, choose a map number, and set the rules: tycoon or free play (no money), starting cash, what happens when you go broke, upgrades earned or all unlocked, guest numbers, skier skill mix, injuries and day length
+- **Rename anything:** the resort, every lift, trail, the lodge and any skier (the pencil on each card)
+- `?seed=123&map=alps` in the URL skips the title screen and opens that mountain directly
 - **Lifts:** tap the bottom station, then the top
 - **Trails:** drag from a lift top or an existing trail down to a lift, another trail, or the valley.
   Difficulty is worked out from the steepest section of the line you draw.

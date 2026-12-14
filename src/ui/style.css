@@ -348,18 +348,26 @@ svg {
 
 .card {
   position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
+  right: 0;
+  margin-inline: auto;
   bottom: calc(86px + var(--safe-bottom));
   width: min(94vw, 420px);
-  max-height: 54vh;
-  overflow-y: auto;
   background: var(--panel);
   border: var(--edge);
   border-radius: 10px;
   box-shadow: 0 4px 0 var(--ink);
-  padding: 14px 16px;
+  overflow: hidden;
   pointer-events: auto;
+}
+
+/* The card clips and an inner box scrolls: a scrolling card over the WebGL canvas
+   can leave a see-through hole above it in some Chrome builds. */
+.card-scroll {
+  max-height: 54vh;
+  overflow-y: auto;
+  padding: 14px 16px;
+  overscroll-behavior: contain;
 }
 
 .card.hidden {
@@ -1071,6 +1079,340 @@ body.card-open .hint {
   display: block;
   color: var(--muted);
   font-size: 13px;
+}
+
+/* ---------- rename & menu ---------- */
+
+#ui .card-rename {
+  position: absolute;
+  top: 8px;
+  right: 48px;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--ink-2);
+}
+
+.card-rename svg {
+  width: 18px;
+  height: 18px;
+}
+
+.card.has-rename h2 {
+  margin-right: 80px;
+}
+
+.menu-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.field-label {
+  display: block;
+  font: 700 18px/1.1 var(--sign);
+  margin: 14px 0 6px;
+}
+
+.field {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.field input {
+  flex: 1;
+  height: 48px;
+  border: var(--edge);
+  border-radius: 8px;
+  padding: 0 12px;
+  font: 600 17px/1 var(--text);
+  color: var(--ink);
+  background: #fff;
+  user-select: text;
+  -webkit-user-select: text;
+  pointer-events: auto;
+}
+
+.field input:focus {
+  outline: 3px solid var(--red);
+  outline-offset: 1px;
+}
+
+.field-help {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 6px 0 0;
+}
+
+#ui .icon-plain {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  border: var(--edge);
+  background: #fff;
+  box-shadow: var(--lift);
+}
+
+#ui .icon-plain svg {
+  width: 24px;
+  height: 24px;
+}
+
+#ui .icon-plain:active {
+  transform: translateY(3px);
+  box-shadow: none;
+}
+
+/* ---------- title screen ---------- */
+
+.title-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: auto;
+  background: var(--sky);
+  overflow: hidden;
+}
+
+.title-screen.hidden {
+  display: none;
+}
+
+.modal {
+  z-index: 10;
+}
+
+.title-art,
+.title-art svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.title-art.dim::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgba(29, 26, 34, 0.35);
+}
+
+.title-front {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: calc(9vh + var(--safe-top)) 20px calc(24px + var(--safe-bottom));
+}
+
+/* The trailhead sign: the game's name on an enamel plate on two posts. */
+.trailhead {
+  position: relative;
+  background: #fff;
+  border: 3px solid var(--ink);
+  border-radius: 10px;
+  box-shadow: 0 5px 0 var(--ink);
+  padding: 16px 26px 14px;
+  text-align: center;
+}
+
+.trailhead::before,
+.trailhead::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  width: 10px;
+  height: 60px;
+  background: #6b4a36;
+  border: 2px solid var(--ink);
+  border-top: none;
+  z-index: -1;
+}
+
+.trailhead::before {
+  left: 22%;
+}
+
+.trailhead::after {
+  right: 22%;
+}
+
+.trailhead h1 {
+  margin: 0;
+  font: 700 clamp(48px, 13vw, 76px)/0.88 var(--sign);
+  color: var(--ink);
+}
+
+.trailhead-syms {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.title-buttons {
+  width: min(100%, 340px);
+  display: grid;
+  gap: 10px;
+  pointer-events: auto;
+}
+
+#ui .title-buttons .btn {
+  height: 54px;
+  font-size: 22px;
+}
+
+/* Wide screens: sign and buttons stand to the left of the peak. */
+@media (min-aspect-ratio: 5/4) {
+  .title-front {
+    align-items: flex-start;
+    padding-left: max(5vw, 24px);
+    padding-top: calc(7vh + var(--safe-top));
+  }
+  .title-buttons {
+    width: min(34vw, 340px);
+  }
+}
+
+/* ---------- new resort setup ---------- */
+
+.setup {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: min(100%, 560px);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-inline: var(--edge);
+}
+
+@media (min-width: 600px) and (min-height: 700px) {
+  .setup {
+    inset: 24px 0;
+    border: var(--edge);
+    border-radius: 12px;
+    box-shadow: 0 5px 0 var(--ink);
+    overflow: hidden;
+  }
+}
+
+.setup-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: calc(12px + var(--safe-top)) 16px 12px;
+  border-bottom: var(--edge);
+}
+
+.setup-head h2 {
+  margin: 0;
+  font: 700 30px/1 var(--sign);
+}
+
+.setup-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 16px 20px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.setup-title {
+  font: 700 26px/1 var(--sign);
+  margin: 24px 0 10px;
+  padding-top: 12px;
+  border-top: var(--edge);
+}
+
+.map-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (min-width: 520px) {
+  .map-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+#ui .map-tile {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  border: 2px solid var(--rule);
+  border-radius: 9px;
+  padding: 0 0 10px;
+  background: #fff;
+  overflow: hidden;
+}
+
+#ui .map-tile.on {
+  border-color: var(--ink);
+  box-shadow: 0 3px 0 var(--ink), inset 0 0 0 2px var(--ink);
+}
+
+.map-tile canvas {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  display: block;
+  background: linear-gradient(#5e9fe2, #cfe5f7);
+  margin-bottom: 8px;
+}
+
+.map-tile b {
+  font: 700 19px/1.1 var(--sign);
+  padding: 0 10px;
+}
+
+.map-tile.on b {
+  color: var(--red);
+}
+
+.map-tile small {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.3;
+  padding: 2px 10px 0;
+}
+
+.rule {
+  padding: 10px 0;
+}
+
+.rule + .rule {
+  border-top: 1px solid var(--rule);
+}
+
+.rule-label {
+  font: 700 18px/1.1 var(--sign);
+  margin-bottom: 8px;
+}
+
+.rule .segmented button {
+  min-height: 44px;
+}
+
+.setup-foot {
+  padding: 12px 16px calc(12px + var(--safe-bottom));
+  border-top: var(--edge);
+  background: var(--panel);
+}
+
+#ui .setup-foot .btn {
+  width: 100%;
+  height: 54px;
+  font-size: 22px;
 }
 
 /* ---------- small screens ---------- */

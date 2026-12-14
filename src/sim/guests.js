@@ -32,13 +32,21 @@ const PREFERENCES = ['groomers', 'cruising', 'steeps', 'scenery', 'speed'];
 const JACKETS = ['#e4572e', '#f3a712', '#29335c', '#669bbc', '#a8c686', '#c1121f', '#7b2cbf', '#ff6f91', '#2ec4b6', '#ffbf69', '#3d5a80', '#ee6c4d'];
 const HATS = ['#fdfcdc', '#f07167', '#00afb9', '#fed9b7', '#ffd166', '#8338ec', '#06d6a0', '#ef476f'];
 
-export function makeGuest(rng, id) {
+// Share of new visitors at each ability band: [first-timers, beginner/intermediate, advanced, expert].
+const MIXES = {
+  beginners: [0.5, 0.8, 0.94],
+  mixed: [0.32, 0.64, 0.86],
+  experts: [0.12, 0.32, 0.64],
+};
+
+export function makeGuest(rng, id, mix = 'mixed') {
   // Mix of abilities among new visitors.
+  const [a, b, c] = MIXES[mix] || MIXES.mixed;
   const r = rng.next();
   let skill;
-  if (r < 0.32) skill = rng.range(0.2, 0.9);
-  else if (r < 0.64) skill = rng.range(1.2, 2.1);
-  else if (r < 0.86) skill = rng.range(2.1, 3.1);
+  if (r < a) skill = rng.range(0.2, 0.9);
+  else if (r < b) skill = rng.range(1.2, 2.1);
+  else if (r < c) skill = rng.range(2.1, 3.1);
   else skill = rng.range(3.1, 4.2);
   return {
     id,

@@ -493,7 +493,7 @@ function updateSkiing(world, skier, dt, dMin) {
     world.stats.falls += 1;
     skier.mood -= 4;
     skier.speed = 0;
-    const injuryChance = (gap > 1 ? 0.08 : 0.01) * (trail.nets ? 0.35 : 1);
+    const injuryChance = world.rules.injuries ? (gap > 1 ? 0.08 : 0.01) * (trail.nets ? 0.35 : 1) : 0;
     if (world.rng.next() < injuryChance) {
       skier.state = 'injured';
       skier.pose = 'fallen';

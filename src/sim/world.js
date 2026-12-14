@@ -30,15 +30,25 @@ import {
   trailBuildCost,
 } from './economy.js';
 import { checkMilestones, closeBooks, earn, initEconomy, spend, startNewDay } from './business.js';
+import { cleanName, normalizeRules } from './rules.js';
 
 import { DAY_END, DAY_START, LIFTS_CLOSE, LIFTS_OPEN, MINUTES_PER_SECOND } from './clock.js';
 
 export { DAY_END, DAY_START, LIFTS_CLOSE, LIFTS_OPEN, MINUTES_PER_SECOND };
 
 export class World {
-  constructor(seed = Date.now() % 1e9) {
-    this.seed = typeof seed === 'string' ? hashString(seed) : seed >>> 0;
-    this.terrain = new Terrain({ seed: this.seed });
+  /**
+   * @param {number|string} seed map number (text is hashed)
+   * @param {object} [options] {mapType, rules, resortName}
+   */
+  constructor(seed = Date.now() % 1e9, options = {}) {
+    this.seedText = String(seed);
+    this.seed = typeof seed === 'string' && !/^\d+$/.test(seed) ? hashString(seed) : Number(seed) >>> 0;
+    this.rules = normalizeRules(options.rules);
+    this.mapType = options.mapType || 'classic';
+    this.resortName = cleanName(options.resortName) || 'Your resort';
+    this.minutesPerSecond = MINUTES_PER_SECOND / this.rules.dayLength;
+    this.terrain = new Terrain({ seed: this.seed, type: this.mapType });
     this.rng = new Rng(this.seed ^ 0x5bd1e995);
     this.nextId = 1;
     this.lifts = new Map();
@@ -77,7 +87,7 @@ export class World {
 
   _step(dt) {
     const prevMinutes = this.minutes;
-    this.minutes += dt * MINUTES_PER_SECOND;
+    this.minutes += dt * this.minutesPerSecond;
     const dMin = this.minutes - prevMinutes;
 
     // Arrivals.
@@ -155,7 +165,7 @@ export class World {
     }
     const list = [...returning];
     while (list.length < count) {
-      const g = makeGuest(rng, this.nextId++);
+      const g = makeGuest(rng, this.nextId++, this.rules.skillMix);
       this.guests.set(g.id, g);
       list.push(g.id);
     }
@@ -168,7 +178,8 @@ export class World {
   /** How many guests the resort draws: size of the mountain × reputation × ticket price. */
   _baseDemand(usable, trails) {
     const size = Math.min(260, 18 + 26 * usable + 5 * trails);
-    return Math.round(size * reputationDemand(this.reputation) * priceDemand(this.ticketPrice, this.reputation));
+    const price = this.rules.money ? priceDemand(this.ticketPrice, this.reputation) : 1;
+    return Math.round(Math.min(400, size * this.rules.guests * reputationDemand(this.reputation) * price));
   }
 
   _endDay() {
@@ -225,7 +236,7 @@ export class World {
     // Everyone buys a lift ticket. A good deal cheers them up; a steep price stings.
     earn(this, this.ticketPrice, 'tickets');
     const fair = fairPrice(this.reputation);
-    const deal = (fair - this.ticketPrice) / fair;
+    const deal = this.rules.money ? (fair - this.ticketPrice) / fair : 0;
     skier.mood += Math.max(-15, Math.min(8, deal * 25));
     skier.paid = this.ticketPrice;
     if (deal < -0.25) skier.thoughts.push(`${money(this.ticketPrice)} for a lift ticket? Pricey.`);
@@ -285,6 +296,19 @@ export class World {
       if (skier) skier.liftClosed = true;
     }
     lift.queue = [];
+  }
+
+  /** Rename a lift, trail, the lodge, a guest or the resort. Returns the name used, or null. */
+  rename(target, text) {
+    const name = cleanName(text);
+    if (!name) return null;
+    if (target.kind === 'resort') this.resortName = name;
+    else if (target.kind === 'lodge') this.lodge.name = name;
+    else if (target.kind === 'lift' && this.lifts.has(target.id)) this.lifts.get(target.id).name = name;
+    else if (target.kind === 'trail' && this.trails.has(target.id)) this.trails.get(target.id).name = name;
+    else if (target.kind === 'skier' && this.guests.has(target.id)) this.guests.get(target.id).name = name;
+    else return null;
+    return name;
   }
 
   /** A guest bought lunch. */
@@ -655,7 +679,7 @@ export class World {
     const expected = this.stats.visitors + this.arrivals.length;
     const extra = Math.round((target - expected) * fraction);
     for (let k = 0; k < extra; k++) {
-      const g = makeGuest(this.rng, this.nextId++);
+      const g = makeGuest(this.rng, this.nextId++, this.rules.skillMix);
       this.guests.set(g.id, g);
       this.arrivals.push({ guestId: g.id, time: this.minutes + 2 + this.rng.next() * (11 * 60 - this.minutes) });
     }
@@ -714,7 +738,7 @@ export class World {
     const spec = LIFT_TYPES[lift.type];
     const chairsPerSecond = spec.speed / lift.chairSpacing;
     const seconds = lift.queue.length / (chairsPerSecond * spec.seats);
-    return seconds * MINUTES_PER_SECOND;
+    return seconds * this.minutesPerSecond;
   }
 
   clockText() {

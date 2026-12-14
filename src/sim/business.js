@@ -23,15 +23,16 @@ import {
 } from './economy.js';
 
 export function initEconomy(world) {
-  world.cash = STARTING_CASH;
+  const rules = world.rules || { money: true, startCash: STARTING_CASH };
+  world.cash = rules.money ? rules.startCash : 0;
   world.ticketPrice = DEFAULT_TICKET;
   world.reputation = 2.5; // stars, 0..5
   world.loan = null; // {remaining, perDay}
   world.loanUsed = false;
   world.gameOver = false;
-  world.research = { done: new Set(), active: null };
+  world.research = { done: new Set(rules.unlockAll ? RESEARCH.map((r) => r.id) : []), active: null };
   world.milestones = new Set();
-  world.lodge = { tier: 0, closed: false, pending: null };
+  world.lodge = { tier: 0, closed: false, pending: null, name: null };
   world.totals = { levelUps: 0, visitors: 0 };
   resetLedger(world);
 }
@@ -50,19 +51,25 @@ export function resetLedger(world) {
   };
 }
 
-export function canAfford(world, amount) {
-  return world.cash >= amount;
+function moneyOn(world) {
+  return !world.rules || world.rules.money;
 }
 
-/** Spend money now. Returns false (and spends nothing) if you can't afford it. */
+export function canAfford(world, amount) {
+  return !moneyOn(world) || world.cash >= amount;
+}
+
+/** Spend money now. Returns false (and spends nothing) if you can't afford it. Free play spends nothing. */
 export function spend(world, amount, category) {
-  if (amount > world.cash) return false;
+  if (!moneyOn(world)) return true;
+  if (amount > world.cash && world.rules?.broke !== 'debt') return false;
   world.cash -= amount;
   world.ledger[category] = (world.ledger[category] || 0) + amount;
   return true;
 }
 
 export function earn(world, amount, category) {
+  if (!moneyOn(world)) return;
   world.cash += amount;
   world.ledger[category] = (world.ledger[category] || 0) + amount;
 }
@@ -105,6 +112,7 @@ function milestoneName(id) {
 }
 
 function lockReason({ research, milestone }, world) {
+  if (world.rules?.unlockAll) return null;
   if (research && !hasResearch(world, research)) return `Needs research: ${researchName(research)}`;
   if (milestone && !world.milestones.has(milestone)) return `Needs milestone: ${milestoneName(milestone)}`;
   return null;
@@ -201,6 +209,7 @@ export function buyUpgrade(world, target, optionId) {
   if (!opt) return { ok: false, error: 'That upgrade isn’t available.' };
   if (opt.locked) return { ok: false, error: opt.locked };
   if (!spend(world, opt.cost, 'upgrades')) return { ok: false, error: `You need ${money(opt.cost)} for this.` };
+  const where = target.kind === 'lodge' ? world.lodge.name || 'The lodge' : null;
 
   if (target.kind === 'lift') {
     const lift = world.lifts.get(target.id);
@@ -217,7 +226,7 @@ export function buyUpgrade(world, target, optionId) {
   } else if (target.kind === 'lodge') {
     world.lodge.pending = world.lodge.tier + 1;
     world.lodge.closed = true;
-    world.notify('The lodge is closed for the rest of the day while it’s upgraded.');
+    world.notify(`${where} is closed for the rest of the day while it’s upgraded.`);
   }
   world.revision += 1;
   return { ok: true };
@@ -269,7 +278,7 @@ function applyOvernight(world) {
   if (world.lodge.pending != null) {
     world.lodge.tier = world.lodge.pending;
     world.lodge.pending = null;
-    world.notify(`Your ${LODGE_TIERS[world.lodge.tier].name.toLowerCase()} is open!`, 'good');
+    world.notify(world.lodge.name ? `${world.lodge.name} reopens as a ${LODGE_TIERS[world.lodge.tier].name.toLowerCase()}!` : `Your ${LODGE_TIERS[world.lodge.tier].name.toLowerCase()} is open!`, 'good');
   }
   world.lodge.closed = false;
   world.refreshTrees();
@@ -286,8 +295,8 @@ export function researchList(world) {
     else if (active && active.id === r.id) status = 'active';
     else {
       const missing = (r.requires || []).find((id) => !world.research.done.has(id));
-      if (missing) locked = `Needs research: ${researchName(missing)}`;
-      else if (r.milestone && !world.milestones.has(r.milestone)) locked = `Needs milestone: ${milestoneName(r.milestone)}`;
+      if (missing && !world.rules?.unlockAll) locked = `Needs research: ${researchName(missing)}`;
+      else if (r.milestone && !world.milestones.has(r.milestone) && !world.rules?.unlockAll) locked = `Needs milestone: ${milestoneName(r.milestone)}`;
       else if (active) locked = 'Another project is in progress';
     }
     return { ...r, status, locked, daysLeft: status === 'active' ? active.daysLeft : r.days };
@@ -342,7 +351,7 @@ export function checkMilestones(world, summary) {
 /** Pay the day's bills, update reputation, research and milestones. Returns a finance report. */
 export function closeBooks(world) {
   const s = world.stats;
-  const costs = dailyCosts(world);
+  const costs = moneyOn(world) ? dailyCosts(world) : { upkeep: 0, grooming: 0, loan: 0, total: 0 };
   world.cash -= costs.upkeep + costs.grooming + costs.loan;
   world.ledger.upkeep += costs.upkeep;
   world.ledger.grooming += costs.grooming;
@@ -371,8 +380,9 @@ export function closeBooks(world) {
 
   // Bankruptcy and the one-time rescue loan.
   let loanEvent = null;
-  if (world.cash < 0) {
-    if (!world.loanUsed) {
+  const broke = world.rules?.broke || 'loan';
+  if (moneyOn(world) && world.cash < 0 && broke !== 'debt') {
+    if (broke === 'loan' && !world.loanUsed) {
       const amount = Math.round((-world.cash + LOAN.cushion) / 1000) * 1000;
       const owed = Math.round(amount * (1 + LOAN.interest));
       world.cash += amount;

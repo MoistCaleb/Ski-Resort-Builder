@@ -245,7 +245,9 @@ export class NetworkView {
       if (trail.grooming === 2) tint = tint.clone().lerp(new THREE.Color(DIFFICULTIES[trail.difficulty].color), 0.12);
       const line = this.snowline;
       const summerTint = MOWN.clone().lerp(new THREE.Color(DIFFICULTIES[trail.difficulty].color), 0.1);
-      const snowy = trail.path.map((p) => isSnowy(line, p.x, p.y, p.z));
+      // Made snow keeps a trail white even where the hillside around it has gone bare.
+      const made = !world.inSummer && (trail.made || 0) > 5;
+      const snowy = trail.path.map((p) => made || isSnowy(line, p.x, p.y, p.z));
       const colors = snowy.map((s) => (s ? tint : summerTint));
       const edges = snowy.map((s) => (s ? SNOW : GRASS));
       const mesh = new THREE.Mesh(ribbonGeometry(terrain, trail.path, trail.width, 0.12, colors, edges), trailMat);

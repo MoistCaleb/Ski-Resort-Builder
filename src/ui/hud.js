@@ -24,8 +24,19 @@ export const ICONS = {
   coin: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="currentColor"/><path d="M14.8 9.2c-.5-.9-1.5-1.4-2.8-1.4-1.6 0-2.7.8-2.7 2 0 2.8 5.6 1.4 5.6 4.3 0 1.2-1.2 2.1-2.9 2.1-1.4 0-2.5-.6-3-1.6M12 6.2v1.6M12 16.2v1.6" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>',
   leaf: '<svg viewBox="0 0 24 24"><path d="M5 19c0-8 5-14 15-15-1 10-7 15-15 15z" fill="currentColor"/><path d="M4 20l8-8" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>',
   flake: '<svg viewBox="0 0 24 24"><path d="M12 2.5v19M3.8 7.2l16.4 9.6M3.8 16.8l16.4-9.6M9.5 3.8 12 6.2l2.5-2.4M9.5 20.2 12 17.8l2.5 2.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  cloud: '<svg viewBox="0 0 24 24"><path d="M7 18.5a4.5 4.5 0 0 1-.4-9A6 6 0 0 1 18 9.5a4.5 4.5 0 0 1-.5 9z" fill="currentColor"/></svg>',
+  snowing:
+    '<svg viewBox="0 0 24 24"><path d="M7 14.5a4 4 0 0 1-.4-8A5.6 5.6 0 0 1 17.4 6.7a4 4 0 0 1-.4 7.8z" fill="currentColor"/><circle cx="8" cy="18" r="1.3" fill="currentColor"/><circle cx="12" cy="20.5" r="1.3" fill="currentColor"/><circle cx="16" cy="18" r="1.3" fill="currentColor"/></svg>',
+  storm:
+    '<svg viewBox="0 0 24 24"><path d="M7 13.5a4 4 0 0 1-.4-8A5.6 5.6 0 0 1 17.4 5.7a4 4 0 0 1-.4 7.8z" fill="currentColor"/><path d="M3 16.5h11M6 19.5h12M9 22h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  thaw:
+    '<svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="3.6" fill="currentColor"/><path d="M9 2.5v1.6M2.5 9h1.6M4.4 4.4l1.1 1.1M13.6 4.4l-1.1 1.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M16.5 11.5c2 2.6 3 4.3 3 5.6a3 3 0 0 1-6 0c0-1.3 1-3 3-5.6z" fill="currentColor"/></svg>',
   sun: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
 };
+
+export function weatherIcon(type) {
+  return { sun: ICONS.sun, cloud: ICONS.cloud, snow: ICONS.snowing, storm: ICONS.storm, thaw: ICONS.thaw }[type] || ICONS.flake;
+}
 
 export function esc(text) {
   return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -135,7 +146,9 @@ export class Hud {
       const date = world.seasonsOn ? winterDateLabel(world.hemisphere, world.season.day) : `Day ${world.day}`;
       const holiday = world.seasonsOn && world.todayDemand.holiday;
       const note = evening ? '<em>closed</em>' : world.liftsOpen ? (holiday ? '<em>holidays</em>' : '') : '<em>opens 9 AM</em>';
-      clock = `${world.seasonsOn ? ICONS.flake : ICONS.sun}<b>${date}</b><span>${world.clockText()}</span>${note}`;
+      const wx = world.weather?.today?.type;
+      const icon = wx ? weatherIcon(wx) : world.seasonsOn ? ICONS.flake : ICONS.sun;
+      clock = `<i class="wx wx-${wx || 'none'}">${icon}</i><b>${date}</b><span>${world.clockText()}</span>${note}`;
     }
     if (this.clock.innerHTML !== clock) this.clock.innerHTML = clock;
     this.clock.classList.toggle('summer', world.inSummer);

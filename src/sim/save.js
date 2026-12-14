@@ -4,7 +4,7 @@
 import { World } from './world.js';
 import { Rng } from './rng.js';
 
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 
 // Guests are the bulk of a save, so they are stored as rows in this column order.
 const GUEST_FIELDS = ['id', 'name', 'skill', 'preference', 'visits', 'lastMood', 'jacket', 'pants', 'hat', 'totalRuns', 'lastDay', 'named', 'pass'];
@@ -40,6 +40,7 @@ export function serializeWorld(world) {
       seasonStats: world.seasonStats,
       monthReports: world.monthReports || [],
       passPrice: world.passPrice,
+      weather: world.weather,
       day: world.day,
       minutes: world.minutes,
       phase: world.phase,
@@ -139,6 +140,8 @@ export function loadWorld(data) {
   else world.season.day = s.day;
   if (s.seasonStats) world.seasonStats = { ...world.seasonStats, ...s.seasonStats };
   world.monthReports = s.monthReports || [];
+  // Saves from before the weather keep the fresh snowpack the new world started with.
+  if (s.weather) world.weather = { ...world.weather, ...s.weather, bands: [...s.weather.bands] };
   world.reputation = s.reputation;
   world.loan = s.loan;
   world.loanUsed = s.loanUsed;

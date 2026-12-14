@@ -4,7 +4,7 @@ A cozy, low-poly isometric ski resort tycoon for mobile. See [DESIGN.md](DESIGN.
 
 ## Prototype
 
-What's in it so far (build steps 1 to 3 of the design):
+What's in it so far (build steps 1 to 4 of the design):
 
 - **Title screen and new-resort setup:** name your resort, pick one of six map types (classic peak, big mountain, gentle hills, long ridge, twin peaks, steep alpine) with a live preview, choose a map number, and set the rules: tycoon or free play (no money), starting cash, what happens when you go broke, upgrades earned or all unlocked, guest numbers, skier skill mix, injuries and day length
 - **Seasons:** each year is a 20-day ski winter (early December to April) and a 7-month summer.
@@ -15,6 +15,14 @@ What's in it so far (build steps 1 to 3 of the design):
   - **Season passes** go on sale on opening day to guests who enjoyed past visits (you set the price). Holders skip day tickets but come back far more often.
   - The snow melts upward through spring, the mountain greens up, turns golden in the fall, and the snow creeps back down before opening day.
   - Southern Hemisphere calendars (winter June to October) are built in, ready for the biome presets. The **Endless winter** rule turns seasons off.
+- **Weather and snow:**
+  - Every ski day has weather (bluebird, cloudy, snowing, storm or a warm spell) and a forecast for tomorrow, shown in the day wrap-up. Each winter is a thin, normal or big snow year (the **Snow** rule sets the odds: Reliable never deals a thin year).
+  - The snowpack is deeper higher up and melts from the bottom in warm weather and in spring; in a thin year the lower slopes go bare. A trail under 12 cm closes.
+  - Every trail has a surface: powder, corduroy, packed powder, moguls, ice, slush or thin cover. Good skiers love powder and struggle less on moguls; beginners sink in powder; everyone falls more on ice. Guests chase the conditions they like.
+  - A storm night brings a **powder day** with extra crowds. Storms also put lifts high on the mountain on **wind hold** until noon. A warm spell followed by a freeze turns ungroomed runs to ice.
+  - **Grooming** (none, every other night, nightly) turns moguls and ice into corduroy overnight.
+  - **Snowmaking** is a trail upgrade. On nights colder than −2°C the guns add 12 cm (up to 100 cm) for a nightly water and power bill; switch them to Off on the trail card. Made snow melts slower than natural snow.
+  - The lift ticket panel has a **Snow** tab with the snow report. The sky greys over and the snowfall follows the weather.
 - **Starts paused:** a new or loaded resort waits for you to press play (or "Start the clock" in the hint), so you can set prices and buy upgrades first. Closing the menu or the resort panel goes back to whatever speed you had, paused included. Summer also starts paused after the season report; turn that off with the "When summer starts" rule or from the in-game menu.
 - **Add another stop:** select a lift and choose "Add another stop", then tap the dashed line above its top or below its bottom. The old end becomes a mid-station where skiers get on and off, and trails can start or end there. It costs more per metre than a new lift (35% more, plus a flat $3,000), adds 30% to the lift's upkeep, and closes the lift for the rest of the day in winter. Up to two mid-stations per lift.
 - **Save and load:** every resort autosaves at the end of each day (and when you leave for the main menu or the app goes to the background); save any time from the menu. The title screen has Continue and a Load game list with delete. Saves live in the browser's localStorage, and when the game runs as a claude.ai artifact also in the player's private artifact storage, so they follow you between devices
@@ -46,6 +54,6 @@ npm run build    # static build in dist/
 
 ## Code layout
 
-- `src/sim/` is the simulation: terrain, lifts, trails, skiers and the clock. `save.js` turns a world into JSON and back (the terrain is regenerated from the map number). `seasons.js` is the calendar. `economy.js` holds every tunable price and unlock; `business.js` runs the money, upgrades, research, milestones and loan. Plain logic with no rendering code, so it can be carried over to Godot later.
+- `src/sim/` is the simulation: terrain, lifts, trails, skiers and the clock. `save.js` turns a world into JSON and back (the terrain is regenerated from the map number). `seasons.js` is the calendar; `weather.js` is the weather, snowpack, trail surfaces and snowmaking. `economy.js` holds every tunable price and unlock; `business.js` runs the money, upgrades, research, milestones and loan. Plain logic with no rendering code, so it can be carried over to Godot later.
 - `src/render/` is the Three.js view, which reads the simulation state each frame.
 - `src/input/` handles touch and mouse gestures, and `src/ui/` the on-screen interface.

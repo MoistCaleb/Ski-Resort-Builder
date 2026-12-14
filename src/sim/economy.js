@@ -66,6 +66,16 @@ export const GROOMING = [
   },
 ];
 
+/** Snow guns and pipes along a trail. */
+export function snowmakingCost(length) {
+  return Math.round((4000 + 45 * length) / 50) * 50;
+}
+
+/** Water and power for one night of snowmaking on a trail. */
+export function snowmakingNightCost(length) {
+  return Math.round(120 + 3 * length);
+}
+
 export const WIDE_TRAIL_WIDTH = 6.6;
 export const REGRADE_DEGREES = 3; // per level
 export const MAX_REGRADE = 2;
@@ -120,6 +130,8 @@ export const MILESTONES = [
   { id: 'levelups_25', name: 'Help 25 guests level up' },
   { id: 'first_season', name: 'Finish your first winter' },
   { id: 'passes_50', name: 'Sell 50 season passes' },
+  { id: 'thin_year', name: 'Make it through a thin snow year' },
+  { id: 'powder_day', name: 'Host 100 guests on a powder day' },
 ];
 
 // ---------------------------------------------------------------- summer

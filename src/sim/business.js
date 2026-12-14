@@ -23,6 +23,7 @@ import {
   money,
   netsCost,
   regradeCost,
+  snowmakingCost,
   widenCost,
 } from './economy.js';
 import { PASS_TICKETS, summerDemand } from './seasons.js';
@@ -52,6 +53,7 @@ export function resetLedger(world) {
     research: 0,
     upkeep: 0,
     grooming: 0,
+    snowmaking: 0,
     loan: 0,
     refunds: 0,
     passes: 0,
@@ -195,6 +197,16 @@ function trailOptions(world, trail) {
       locked: busy || lockReason({ research: 'nets' }, world),
     });
   }
+  if (!trail.snowmaking) {
+    opts.push({
+      id: 'trail:snowmaking',
+      label: 'Install snowmaking',
+      detail: 'Snow guns cover the trail on cold nights, so it opens in thin years and lasts into spring. Each night they run costs water and power.',
+      cost: snowmakingCost(trail.length),
+      upkeep: 0,
+      locked: busy,
+    });
+  }
   if ((trail.regrade || 0) < MAX_REGRADE) {
     const after = difficultyForSlope(trail.rawMaxSlope - REGRADE_DEGREES * ((trail.regrade || 0) + 1));
     opts.push({
@@ -302,6 +314,9 @@ function applyOvernight(world) {
       trail.bounds = null;
     } else if (trail.pending === 'nets') {
       trail.nets = true;
+    } else if (trail.pending === 'snowmaking') {
+      trail.snowmaking = true;
+      trail.snowOn = true;
     } else if (trail.pending === 'regrade') {
       trail.regrade = (trail.regrade || 0) + 1;
       world.applyRegrade(trail);
@@ -376,9 +391,11 @@ export function checkMilestones(world, summary) {
   hit('stars_4', world.reputation >= 4);
   hit('first_season', (world.season?.completed || 0) >= 1);
   hit('passes_50', (world.season?.passesSold || 0) >= 50);
+  hit('thin_year', (world.weather?.thinWinters || 0) >= 1);
   if (summary) {
     hit('profit_5k', summary.profit >= 5000);
     hit('guests_100', summary.visitors >= 100);
+    hit('powder_day', summary.visitors >= 100 && !!world.weather?.powderDay);
   }
   return reached;
 }
@@ -400,8 +417,8 @@ export function closeBooks(world) {
 
   const L = world.ledger;
   const income = L.tickets + L.food + L.refunds;
-  const spending = L.building + L.upgrades + L.research + L.upkeep + L.grooming + L.loan;
-  const operating = L.tickets + L.food - L.upkeep - L.grooming;
+  const spending = L.building + L.upgrades + L.research + L.upkeep + L.grooming + L.snowmaking + L.loan;
+  const operating = L.tickets + L.food - L.upkeep - L.grooming - L.snowmaking;
 
   // Reputation follows the day's average mood (a happy 70 is about 3.5 stars).
   const before = world.reputation;

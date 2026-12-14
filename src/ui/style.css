@@ -1522,3 +1522,79 @@ body.card-open .hint {
     width: 62px;
   }
 }
+
+/* Weather in the clock pill. */
+.clock .wx {
+  display: flex;
+  font-style: normal;
+}
+.wx-sun svg {
+  color: #e8a317;
+}
+.wx-cloud svg {
+  color: #7d8796;
+}
+.wx-snow svg {
+  color: #4f7fc4;
+}
+.wx-storm svg {
+  color: #3c4a66;
+}
+.wx-thaw svg {
+  color: #d9822b;
+}
+
+/* Snow report. */
+.snow-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 0 10px;
+}
+.snow-head .wx-big {
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+.snow-head .wx-big svg {
+  width: 44px;
+  height: 44px;
+}
+.snow-head b {
+  font: 700 22px/1.1 var(--sign);
+  display: block;
+}
+.snow-head span {
+  color: var(--muted);
+  font-size: 14px;
+}
+.forecast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.forecast svg {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+.surface-tag {
+  display: inline-block;
+  font: 600 12px/1 var(--text);
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--panel-2);
+  color: var(--ink-2);
+  margin-left: 4px;
+}
+.surface-tag.powder,
+.surface-tag.groomed {
+  background: #dfeefc;
+  color: #1f5ea8;
+}
+.surface-tag.icy,
+.surface-tag.thin,
+.surface-tag.closed {
+  background: #fde3df;
+  color: var(--red-dark);
+}

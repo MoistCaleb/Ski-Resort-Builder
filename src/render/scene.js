@@ -147,22 +147,29 @@ export class SceneView {
   }
 
   /** Update the sky and lights for the time of day. */
+  /** 0 = clear sky, 1 = a grey storm: dims the sun and greys the sky. */
+  setOvercast(v) {
+    this.overcast = v;
+  }
+
   setTimeOfDay(minutes) {
     let i = 0;
     while (i < SKY.length - 2 && minutes > SKY[i + 1][0]) i++;
     const a = SKY[i];
     const b = SKY[i + 1];
     const t = Math.min(1, Math.max(0, (minutes - a[0]) / (b[0] - a[0])));
-    const top = this._tmpA.set(a[1]).lerp(this._tmpB.set(b[1]), t).getStyle();
-    const horizon = this._tmpA.set(a[2]).lerp(this._tmpB.set(b[2]), t).getStyle();
+    const o = this.overcast || 0;
+    const grey = (c, g) => c.lerp(this._tmpB.set(g), o * 0.8);
+    const top = grey(this._tmpA.set(a[1]).lerp(this._tmpB.set(b[1]), t), '#8b96a8').getStyle();
+    const horizon = grey(this._tmpA.set(a[2]).lerp(this._tmpB.set(b[2]), t), '#d3d8df').getStyle();
     const bg = `linear-gradient(180deg, ${top} 0%, ${horizon} 100%)`;
     if (bg !== this._bg) {
       document.body.style.background = bg;
       this._bg = bg;
     }
     this.sun.color.copy(this._tmpA.set(a[3]).lerp(this._tmpB.set(b[3]), t));
-    this.sun.intensity = a[4] + (b[4] - a[4]) * t;
-    this.hemi.intensity = a[5] + (b[5] - a[5]) * t;
+    this.sun.intensity = (a[4] + (b[4] - a[4]) * t) * (1 - 0.62 * o);
+    this.hemi.intensity = (a[5] + (b[5] - a[5]) * t) * (1 + 0.15 * o);
     this.dusk = Math.min(1, Math.max(0, (minutes - 15.8 * 60) / 90));
   }
 

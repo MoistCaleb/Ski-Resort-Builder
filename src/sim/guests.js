@@ -27,7 +27,7 @@ const FIRST = [
   'Sol', 'Theo', 'Vera', 'Wes', 'Xan', 'Yara', 'Zoe', 'Remy', 'Ivy', 'Hugo',
 ];
 
-const PREFERENCES = ['groomers', 'cruising', 'steeps', 'scenery', 'speed'];
+const PREFERENCES = ['groomers', 'cruising', 'steeps', 'scenery', 'speed', 'powder'];
 
 const JACKETS = ['#e4572e', '#f3a712', '#29335c', '#669bbc', '#a8c686', '#c1121f', '#7b2cbf', '#ff6f91', '#2ec4b6', '#ffbf69', '#3d5a80', '#ee6c4d'];
 const HATS = ['#fdfcdc', '#f07167', '#00afb9', '#fed9b7', '#ffd166', '#8338ec', '#06d6a0', '#ef476f'];

@@ -149,7 +149,7 @@ The valley below the mountain, competing for limited flat land and budget with p
 1. **Prototype:** generated mountain, lifts, trails with calculated difficulty, skiers riding them. *If watching skiers isn't fun, fix this before anything else.*
 2. Money, guest mood and the day cycle.
 3. Season cycle (summer building, winter operating). *Built: 20 ski days per winter, 7 building months per summer, holidays, season passes, summer-only projects, a winter construction premium and a season report. See the README for details.*
-4. Snow, weather, grooming, snowmaking.
+4. Snow, weather, grooming, snowmaking. *Built: daily weather with a forecast, snow years, an elevation-based snowpack with melt, per-trail surfaces, powder days, wind holds, ice after thaws, grooming schedules and snowmaking. See the README.*
 5. Staff and the town (including the housing rule).
 6. Patrol, injuries, avalanche control, night skiing.
 7. Biome presets, milestones, polish.

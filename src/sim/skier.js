@@ -2,9 +2,10 @@
 // ski (and sometimes fall), get better, take a lunch break, and go home.
 
 import { DIFFICULTIES, LIFT_TYPES, difficultyForSlope, pointAt } from './network.js';
-import { GROOMING, LODGE_TIERS } from './economy.js';
+import { LODGE_TIERS } from './economy.js';
 import { MAX_SKILL, skillName } from './guests.js';
 import { LIFTS_CLOSE, LIFTS_OPEN } from './clock.js';
+import { WEATHER, surfaceEffect, trackRun, trailSurface, weatherMood } from './weather.js';
 
 const WALK_SPEED = 1.5;
 const HIKE_SPEED = 1.0;
@@ -13,7 +14,7 @@ export const CROWDED = 3; // skiers per 100 square units of trail
 // ---------------------------------------------------------------- scoring
 
 /** How much a skier wants to ski a trail (0 = no way, ~1 = great). */
-export function trailAppeal(skier, trail) {
+export function trailAppeal(skier, trail, world = null) {
   const skill = skier.guest.skill;
   const level = trail.difficulty + 1;
   const gap = level - skill;
@@ -42,6 +43,8 @@ export function trailAppeal(skier, trail) {
     default:
       break;
   }
+  // Snow conditions: powder hounds chase fresh snow, everyone avoids ice.
+  if (world) w *= surfaceEffect(trailSurface(world, trail), skier).appeal;
   return w + 0.02;
 }
 
@@ -50,7 +53,7 @@ function exitAppeal(world, skier, lift, k) {
   let best = 0;
   for (const o of world.exitOptions(lift, k)) {
     const t = world.trails.get(o.trailId);
-    if (t && !t.closed) best = Math.max(best, trailAppeal(skier, t));
+    if (t && !t.closed) best = Math.max(best, trailAppeal(skier, t, world));
   }
   return best;
 }
@@ -207,9 +210,15 @@ function goHome(world, skier) {
 function startTrail(world, skier, trailId, s, fromRun = false) {
   const trail = world.trails.get(trailId);
   if (!trail) return startHike(world, skier, 'The trail I wanted is gone.');
-  skier.mood += GROOMING[trail.grooming].runMood;
-  if (trail.grooming === 2 && world.rng.chance(0.3)) think(skier, `Fresh corduroy on ${trail.name}!`);
-  else if (trail.grooming === 0 && world.rng.chance(0.3)) think(skier, `${trail.name} is all bumps and ruts.`);
+  const surface = trailSurface(world, trail);
+  const feel = surfaceEffect(surface, skier);
+  skier.mood += feel.mood + weatherMood(world);
+  skier.runFall = feel.fall;
+  trackRun(trail);
+  if (world.rng.chance(0.3)) {
+    const line = surfaceThought(world, skier, trail, surface, feel);
+    if (line) think(skier, line);
+  }
   skier.state = 'skiing';
   skier.pose = 'ski';
   skier.trailId = trailId;
@@ -224,6 +233,30 @@ function startTrail(world, skier, trailId, s, fromRun = false) {
   if (skier.speed < 0.5) skier.speed = 1;
 }
 
+function surfaceThought(world, skier, trail, surface, feel) {
+  const n = trail.name;
+  switch (surface) {
+    case 'powder':
+      return feel.mood > 0 ? `Fresh powder on ${n}! Best day ever.` : `So much deep snow on ${n}. I keep sinking!`;
+    case 'groomed':
+      return `Fresh corduroy on ${n}!`;
+    case 'bumps':
+      return feel.mood > 0 ? `Great moguls on ${n}.` : `${n} is all bumps and ruts.`;
+    case 'icy':
+      return `${n} is sheet ice. Scraping all the way down.`;
+    case 'slush':
+      return `${n} is slushy this afternoon.`;
+    case 'thin':
+      return `Rocks showing through on ${n}. Careful!`;
+    default: {
+      const w = world.weather?.today;
+      if (w?.type === 'sun' && world.rng.chance(0.4)) return 'What a bluebird day!';
+      if (w && WEATHER[w.type].wind && world.rng.chance(0.4)) return 'Brr, this wind is brutal.';
+      return null;
+    }
+  }
+}
+
 function chooseAtTop(world, skier, lift, k = (lift.stops || []).length) {
   const options = world.exitOptions(lift, k);
   if (!options.length) return startHike(world, skier, "There's no trail down from this lift!");
@@ -231,7 +264,7 @@ function chooseAtTop(world, skier, lift, k = (lift.stops || []).length) {
     options
       .map((o) => {
         const t = world.trails.get(o.trailId);
-        return { value: o, weight: t && !t.closed ? trailAppeal(skier, t) : 0 };
+        return { value: o, weight: t && !t.closed ? trailAppeal(skier, t, world) : 0 };
       })
       .filter((o) => o.weight > 0),
   );
@@ -517,7 +550,7 @@ function updateSkiing(world, skier, dt, dMin) {
   const level = difficultyForSlope(slope) + 1;
   skier.runMaxLevel = Math.max(skier.runMaxLevel || 0, level);
   const gap = level - skill;
-  const fallRate = (gap > 0.4 ? 0.028 * gap * gap + 0.006 : 0.001) * GROOMING[trail.grooming].fallMult;
+  const fallRate = (gap > 0.4 ? 0.028 * gap * gap + 0.006 : 0.001) * (skier.runFall ?? 1);
 
   // Crowded trails are no fun.
   if (trail.crowd > CROWDED) {

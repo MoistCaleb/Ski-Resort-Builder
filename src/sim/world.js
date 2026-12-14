@@ -42,6 +42,17 @@ import {
   winterDemand,
 } from './seasons.js';
 import { cleanName, normalizeRules } from './rules.js';
+import {
+  CLOSED_CM,
+  WIND_HOLD_UNTIL,
+  initWeather,
+  morning as snowMorning,
+  prepareWinter,
+  releaseWindHolds,
+  trailDepth,
+  weatherDemand,
+  weatherOvernight,
+} from './weather.js';
 
 import { DAY_END, DAY_START, LIFTS_CLOSE, LIFTS_OPEN, MINUTES_PER_SECOND } from './clock.js';
 
@@ -84,6 +95,7 @@ export class World {
     this.revision = 0; // bumps whenever lifts/trails change, so views can rebuild
     this.events = []; // short messages for the UI
     initEconomy(this);
+    initWeather(this);
     this._resetSeasonStats();
     this._clearTrees();
     this._recomputeNetwork();
@@ -195,6 +207,7 @@ export class World {
     const nextYear = s.started ? s.year + 1 : s.year;
     s.year = nextYear;
     const passes = sellPasses(this, this.rng);
+    prepareWinter(this);
     s.passesSold = passes.sold;
     this._resetSeasonStats();
     this.seasonStats.passes = passes.revenue;
@@ -231,9 +244,26 @@ export class World {
     s.clock = 0;
     this.skiers.clear();
     startNewDay(this);
+    snowMorning(this);
     for (const lift of this.lifts.values()) this._resetLiftRuntime(lift);
     this._recomputeNetwork();
     this._startDay();
+    this._snowNews();
+  }
+
+  /** Morning news about the snow: powder days and trails without enough cover. */
+  _snowNews() {
+    const W = this.weather;
+    if (W.powderDay) this.notify(`Powder day! ${W.morningFresh} cm of fresh snow overnight.`, 'good');
+    const shut = [...this.trails.values()].filter((t) => t.snowClosed).length;
+    if (shut) this.notify(`${shut} trail${shut === 1 ? ' is' : 's are'} closed: not enough snow.`, 'good');
+    const held = [...this.lifts.values()].filter((l) => l.windHold).length;
+    if (held) this.notify(`High winds: ${held} lift${held === 1 ? ' is' : 's are'} on wind hold until noon.`, 'good');
+  }
+
+  /** Pay for something from the running budget (snowmaking). False if you can't afford it. */
+  payFor(amount, category) {
+    return spend(this, amount, category);
   }
 
   // ---------------------------------------------------------------- clock
@@ -273,6 +303,7 @@ export class World {
     for (const skier of this.skiers.values()) updateSkier(this, skier, dt, dMin);
     for (const [id, skier] of this.skiers) if (skier.state === 'gone') this._removeSkier(id);
 
+    if (prevMinutes < WIND_HOLD_UNTIL && this.minutes >= WIND_HOLD_UNTIL) releaseWindHolds(this);
     if (prevMinutes < LIFTS_CLOSE && this.minutes >= LIFTS_CLOSE) {
       this.notify('Lifts are closed for the day. Skiers are heading home.');
     }
@@ -352,7 +383,7 @@ export class World {
   _baseDemand(usable, trails) {
     const size = Math.min(260, 18 + 26 * usable + 5 * trails);
     const price = this.rules.money ? priceDemand(this.ticketPrice, this.reputation) : 1;
-    const season = this.todayDemand.mult;
+    const season = this.todayDemand.mult * weatherDemand(this);
     return Math.round(Math.min(480, size * this.rules.guests * reputationDemand(this.reputation) * price * season));
   }
 
@@ -366,7 +397,7 @@ export class World {
     ss.bestDay = Math.max(ss.bestDay, s.visitors);
     ss.tickets += finance.ledger.tickets;
     ss.food += finance.ledger.food;
-    ss.costs += finance.ledger.upkeep + finance.ledger.grooming;
+    ss.costs += finance.ledger.upkeep + finance.ledger.grooming + (finance.ledger.snowmaking || 0);
     ss.injuries += s.injuries;
     ss.levelUps += s.levelUps;
     ss.moodSum += s.moodSum;
@@ -375,6 +406,7 @@ export class World {
     const seasonEnd = this.seasonsOn && this.season.day >= WINTER_DAYS && !this.gameOver;
     if (seasonEnd) {
       this.season.completed += 1;
+      if (this.weather.year === 'thin') this.weather.thinWinters = (this.weather.thinWinters || 0) + 1;
       const more = checkMilestones(this);
       finance.milestones.push(...more);
     }
@@ -389,6 +421,14 @@ export class World {
       seasonEnd,
       season: seasonEnd ? { ...ss, year: this.season.year, reputation: this.reputation } : null,
       tomorrow: this.seasonsOn && !seasonEnd ? winterDemand(this.hemisphere, this.season.day + 1) : null,
+      weather: {
+        today: this.weather.today,
+        forecast: seasonEnd ? null : this.weather.tomorrow,
+        year: this.weather.year,
+        midDepth: this.weather.midDepth,
+        powderDay: this.weather.powderDay,
+        snowmaking: this.weather.lastSnowmaking || null,
+      },
     };
   }
 
@@ -412,9 +452,11 @@ export class World {
     this.skiers.clear();
     this._forgetOldGuests();
     startNewDay(this);
+    weatherOvernight(this);
     for (const lift of this.lifts.values()) this._resetLiftRuntime(lift);
     this._recomputeNetwork();
     this._startDay();
+    this._snowNews();
   }
 
   // ---------------------------------------------------------------- skiers
@@ -521,6 +563,7 @@ export class World {
   /** Close a lift for the rest of the day: no more boarding, the line walks away. */
   closeLift(lift) {
     lift.closed = true;
+    lift.windHold = false;
     this._sendQueuesAway(lift);
   }
 
@@ -865,6 +908,11 @@ export class World {
       rawSlopes: localSlopes(plan.path),
       width: TRAIL_WIDTH,
       grooming: 1,
+      made: 0,
+      fresh: 0,
+      traffic: 0,
+      surface: 'groomed',
+      snowmaking: false,
       wide: false,
       nets: false,
       regrade: 0,
@@ -875,6 +923,11 @@ export class World {
       crowd: 0,
     };
     this.trails.set(id, trail);
+    // A new trail in winter opens only if there's snow on it.
+    if (!this.inSummer && trailDepth(this, trail) < CLOSED_CM) {
+      trail.snowClosed = true;
+      trail.closed = true;
+    }
     this._clearTrees();
     this._recomputeNetwork();
     this._checkMilestones();

@@ -16,6 +16,7 @@ import {
   SUMMER_SPEND,
   extensionCost,
   fairPrice,
+  snowmakingNightCost,
   money,
   passDemand,
   priceDemand,
@@ -45,7 +46,23 @@ import { SkiersView } from './render/skiersView.js';
 import { Overlays } from './render/overlays.js';
 import { Snowfall, buildBase, setLodgeTier } from './render/baseView.js';
 import { Gestures } from './input/gestures.js';
-import { Hud, ICONS, esc } from './ui/hud.js';
+import { Hud, ICONS, esc, weatherIcon } from './ui/hud.js';
+import {
+  CLOSED_CM,
+  SNOWMAKING_TARGET,
+  SNOWMAKING_TEMP,
+  SNOW_YEARS,
+  SURFACES,
+  WEATHER,
+  WEATHER_LOOK,
+  forecastText,
+  groomingNote,
+  tempAt,
+  trailDepth,
+  trailSnowY,
+  trailSurface,
+  winterCover,
+} from './sim/weather.js';
 import { TitleScreen } from './ui/title.js';
 import { MAP_TYPES } from './sim/terrain.js';
 import '@fontsource/barlow/latin-400.css';
@@ -62,6 +79,7 @@ const PREFERENCE_TEXT = {
   steeps: 'Hunts for steep runs',
   scenery: 'Here for long, scenic runs',
   speed: 'Loves big vertical',
+  powder: 'Chases fresh powder',
 };
 
 const m = (units) => `${Math.round((units * METERS_PER_UNIT) / 10) * 10} m`;
@@ -283,8 +301,18 @@ class Game {
   /** Snow, grass and trail colors for the time of year. Cheap to call every frame. */
   applySeasonLook() {
     const w = this.world;
-    const cover = snowCover(w);
-    let autumn = 0;
+    // Summer melts and grows the snow; in winter a thin year (or spring) leaves the bottom bare.
+    const cover = w.inSummer ? snowCover(w) : winterCover(w);
+    const look = WEATHER_LOOK[(!w.inSummer && w.weather?.today?.type) || 'sun'];
+    // Before 8 AM and after the lifts close the snow eases off with the light.
+    this.view.setOvercast(w.inSummer ? 0 : look.overcast);
+    const wxKey = w.inSummer ? 'summer' : w.weather?.today?.type;
+    if (wxKey !== this.wxKey) {
+      this.wxKey = wxKey;
+      this.snow.setWeather(w.inSummer ? 0 : look.snow, look.wind);
+    }
+    // Bare ground in winter is dry, dormant grass.
+    let autumn = w.inSummer ? 0 : 1;
     if (w.inSummer) {
       // September and October (March and April down south) turn the grass golden.
       const month = summerMonthIndex(w.hemisphere, w.season.month);
@@ -304,7 +332,6 @@ class Game {
     this.base.traverse((o) => {
       if (o.name === 'snow') o.visible = roofs;
     });
-    this.snow.points.visible = !w.inSummer;
   }
 
   // ---------------------------------------------------------------- modes
@@ -869,11 +896,19 @@ class Game {
         const lock = groomingLock(w, i);
         const cost = g.cost(trail.length);
         html += `<button data-act="groom" data-level="${i}" class="${trail.grooming === i ? 'on' : ''}" ${lock ? 'disabled' : ''} title="${esc(lock || '')}">
-          ${esc(g.name)}<small>${lock ? ICONS.lock : ''}${cost && w.rules.money ? `${money(cost)}/day` : i === 0 ? 'Bumpy' : i === 1 ? 'Some' : 'Every night'}</small></button>`;
+          ${esc(g.name)}<small>${lock ? ICONS.lock : ''}${cost && w.rules.money ? `${money(cost)}/day` : i === 0 ? 'Never' : i === 1 ? 'Every other' : 'Every night'}</small></button>`;
       });
       html += '</div>';
       const lock = groomingLock(w, 2);
       if (lock) html += `<div class="sub" style="margin:6px 0 0">Nightly grooming: ${esc(lock)}</div>`;
+      else html += `<div class="sub" style="margin:6px 0 0">${esc(groomingNote(trail.grooming))}. Grooming smooths out moguls and ice overnight.</div>`;
+      if (trail.snowmaking) {
+        const on = trail.snowOn !== false;
+        html += `<div class="section-title">Snowmaking</div><div class="segmented">
+          <button data-act="snow-guns" data-on="1" class="${on ? 'on' : ''}">Auto<small>${w.rules.money ? `${money(snowmakingNightCost(trail.length))}/night` : 'Cold nights'}</small></button>
+          <button data-act="snow-guns" data-on="0" class="${on ? '' : 'on'}">Off<small>Save water</small></button></div>
+          <div class="sub" style="margin:6px 0 0">The guns run on nights colder than ${SNOWMAKING_TEMP}°C until the trail has ${SNOWMAKING_TARGET} cm.</div>`;
+      }
     }
     const target = sel.kind === 'lodge' ? { kind: 'lodge' } : { kind: sel.kind, id: sel.id };
     if (sel.kind === 'lift') html += this.stopActionHtml(w.lifts.get(sel.id));
@@ -915,6 +950,13 @@ class Game {
       const trail = w.trails.get(sel.id);
       const res = trail && setGrooming(w, trail, Number(data.level));
       if (res && !res.ok) return this.hud.toast(res.error, 'error');
+      this.hud.setCardActions(this.actionsFor(sel));
+      this.showInfoCard(false);
+      return;
+    }
+    if (act === 'snow-guns' && sel?.kind === 'trail') {
+      const trail = w.trails.get(sel.id);
+      if (trail) trail.snowOn = data.on === '1';
       this.hud.setCardActions(this.actionsFor(sel));
       this.showInfoCard(false);
       return;
@@ -1054,9 +1096,28 @@ class Game {
       <div class="row"><span>Branches and lift stops</span><b>${exits.length}</b></div>
       <div class="row"><span>Skiing it now</span><b>${this.world.skiersOnTrail(trail.id)}${trail.crowd > 3 ? ' · crowded!' : ''}</b></div>
       <div class="row"><span>Grooming</span><b>${esc(GROOMING[trail.grooming].name)}${this.world.rules.money ? ` · ${money(trailGroomingCost(trail))}/day` : ''}</b></div>
+      ${this.snowRows(trail)}
       ${this.trailFeatures(trail)}
       ${trail.pending ? `<div class="status">${this.world.inSummer ? 'Work in progress: done at the end of the month.' : 'Closed today for work. Reopens tomorrow morning.'}</div>` : ''}
       ${warnings.map((w) => `<div class="warn">${esc(w)}</div>`).join('')}`;
+  }
+
+  /** Snow on a trail: depth, surface and snowmaking, for its card. */
+  snowRows(trail) {
+    const w = this.world;
+    if (w.inSummer || !w.weather) return '';
+    const depth = trailDepth(w, trail);
+    const surface = trailSurface(w, trail);
+    const made = Math.round(trail.made || 0);
+    let guns = '';
+    if (trail.snowmaking) {
+      const cold = tempAt(w, w.weather.tomorrow?.temp ?? 0, trailSnowY(trail)) <= SNOWMAKING_TEMP;
+      const state = trail.snowOn === false ? 'Off' : depth >= SNOWMAKING_TARGET ? 'Standing by: plenty of snow' : cold ? 'Running tonight' : 'Too warm tonight';
+      guns = `<div class="row"><span>Snowmaking</span><b>${esc(state)}</b></div>`;
+    }
+    return `<div class="row"><span>Snow</span><b>${depth} cm${made ? ` · ${made} cm made` : ''}<i class="surface-tag ${trail.snowClosed ? 'closed' : surface}">${trail.snowClosed ? 'Closed' : esc(SURFACES[surface].name)}</i></b></div>
+      ${guns}
+      ${trail.snowClosed ? `<div class="warn">Closed: under ${CLOSED_CM} cm of snow. It reopens after a snowfall${trail.snowmaking ? ', or once the snow guns have run' : '. Snowmaking (below) can open it on cold nights'}.</div>` : ''}`;
   }
 
   trailFeatures(trail) {
@@ -1097,6 +1158,7 @@ class Game {
       <div class="row"><span>Trails from the top</span><b>${tops.length}</b></div>
       ${midRows}
       ${this.world.rules.money ? `<div class="row"><span>Upkeep</span><b>${money(liftUpkeep(lift))}/day</b></div>` : ''}
+      ${lift.windHold ? '<div class="status">Wind hold: too windy to run safely. It starts again at noon.</div>' : ''}
       ${lift.pending ? `<div class="status">${this.world.inSummer ? `Becoming a ${esc(LIFT_TYPES[lift.pending].name)} by the end of the month.` : `Closed today for its upgrade. Reopens tomorrow as a ${esc(LIFT_TYPES[lift.pending].name)}.`}</div>` : ''}
       ${warnings.map((x) => `<div class="warn">${esc(x)}</div>`).join('')}`;
   }
@@ -1135,6 +1197,7 @@ class Game {
          <li><span>Tap a lift, trail, the lodge or a skier for details, to <b>upgrade</b> it, or to <b>rename</b> it with the pencil.</span></li>
          <li><span>Tap the red <b>lift ticket</b> up top for money, research and goals.</span></li>
          <li><span><b>Seasons:</b> summer is for building (no skiers, cheaper construction, big projects). Winter is ${WINTER_DAYS} ski days with holiday crowds. Season passes go on sale on opening day.</span></li>
+         <li><span><b>Weather:</b> storms bring powder days (and wind holds on high lifts), warm spells bring slush and then ice. Groom to fix ice and moguls; install <b>snowmaking</b> on trails for thin years. The lift ticket’s <b>Snow</b> tab has the snow report.</span></li>
          <li><span>Your resort <b>saves itself</b> every evening. Save any time from the menu; pick it up again from <b>Load game</b>.</span></li>
        </ol>
        <div class="legend">
@@ -1235,6 +1298,23 @@ class Game {
     return `<div class="warn"><b>You ran out of money!</b> The bank gave you a one-time rescue loan of ${money(l.amount)}. You’ll repay ${money(l.owed)} at ${money(l.perDay)} a ${when} for ${l.days} ${when}s. If you go broke again, the resort closes.</div>`;
   }
 
+  /** What kind of winter is coming, for opening day. */
+  snowYearHtml() {
+    const W = this.world.weather;
+    if (!W) return '';
+    const H = this.world.terrain.maxHeight;
+    const base = Math.round(W.bands[0]);
+    const top = Math.round(W.bands[W.bands.length - 1]);
+    const line = {
+      thin: 'A thin start: the lower trails may not have enough snow. Snowmaking will earn its keep this year.',
+      normal: 'A normal start to the winter.',
+      big: 'A big snow year: deep snow from top to bottom, and powder days ahead.',
+    }[W.year];
+    return `<div class="section-title">Snow</div>
+      <div class="row"><span>${esc(SNOW_YEARS[W.year].name)}</span><b>${base} cm at the base · ${top} cm at the top</b></div>
+      <div class="sub">${esc(line)}${H ? '' : ''}</div>`;
+  }
+
   showOpeningDay(s) {
     const w = this.world;
     const p = s.passes;
@@ -1257,6 +1337,7 @@ class Game {
     this.hud.showModal(
       `<h2>Opening day!</h2>
        <div class="sub">${esc(w.resortName)} · winter ${s.year}</div>
+       ${this.snowYearHtml()}
        <div class="section-title">Season passes</div>
        ${passes}
        ${w.rules.money ? `<div class="row"><span>Cash</span><b>${money(w.cash)}</b></div>` : ''}
@@ -1336,6 +1417,17 @@ class Game {
     if (!tips.length && s.runs > 0) tips.push('Nice day! A bigger network brings more guests tomorrow.');
     const today = w.todayDemand.holiday;
     if (s.tomorrow?.holiday && s.tomorrow.holiday !== today) tips.unshift(`Tomorrow: the ${s.tomorrow.holiday.toLowerCase()} begin. Expect crowds!`);
+    const wx = s.weather;
+    if (wx?.forecast) {
+      const f = wx.forecast;
+      if (f.type === 'storm') tips.unshift(`Tomorrow: a storm with ${f.snowfall} cm of snow. High lifts will stop for the wind until noon.`);
+      else if (f.snowfall >= 15) tips.unshift(`Tomorrow: ${f.snowfall} cm of fresh snow. Powder day!`);
+      else if (f.type === 'thaw') tips.unshift('Tomorrow: a warm spell. Expect slush, then ice on ungroomed runs when it freezes again.');
+    }
+    const snowShut = [...w.trails.values()].filter((t) => t.snowClosed).length;
+    if (snowShut) tips.push(`${snowShut} trail${snowShut === 1 ? ' was' : 's were'} closed for lack of snow. Snowmaking on a trail keeps it open on cold nights.`);
+    const icy = [...w.trails.values()].filter((t) => t.surface === 'icy').length;
+    if (icy) tips.push(`${icy} trail${icy === 1 ? ' is' : 's are'} icy. Grooming fixes ice overnight.`);
     if (s.seasonEnd) tips.unshift('That was the last day of the season.');
     const mood = s.avgMood;
     const L = f.ledger;
@@ -1365,6 +1457,9 @@ class Game {
          <div class="stat"><b>${s.levelUps}</b><span>Leveled up</span></div>
          <div class="stat"><b>${s.falls}</b><span>Falls</span></div>
        </div>
+       ${wx ? `<div class="row"><span>Weather</span><b class="forecast">${weatherIcon(wx.today.type)}${esc(WEATHER[wx.today.type].name)}${wx.powderDay ? ' · powder day' : ''}</b></div>
+       <div class="row"><span>Snow, mid-mountain</span><b>${wx.midDepth} cm</b></div>
+       ${wx.forecast ? `<div class="row"><span>Tomorrow</span><b class="forecast">${weatherIcon(wx.forecast.type)}${esc(forecastText(wx.forecast))}</b></div>` : ''}` : ''}
        <div class="row"><span>Injuries</span><b>${s.injuries}</b></div>
        <div class="row"><span>Longest wait</span><b>${Math.round(s.longestWait)} min</b></div>
        <div class="row"><span>Reputation${repDelta >= 0.05 ? ', rising' : repDelta <= -0.05 ? ', falling' : ''}</span><b>${starsHtml(f.reputation)}</b></div>
@@ -1378,6 +1473,7 @@ class Game {
          ${line('Research', L.research, -1)}
          ${line('Lift & lodge upkeep', L.upkeep, -1)}
          ${line('Grooming', L.grooming, -1)}
+         ${line('Snowmaking', L.snowmaking, -1)}
          ${line('Loan repayment', L.loan, -1)}
          <div class="row total"><span>Day total</span><b class="${f.profit >= 0 ? 'pos' : 'neg'}">${f.profit >= 0 ? '+' : '−'}${money(Math.abs(f.profit))}</b></div>
          <div class="row"><span>Cash</span><b>${money(f.cash)}</b></div>
@@ -1442,10 +1538,39 @@ class Game {
     if (this.resortOpen) this.hud.updateModal(this.resortHtml());
   }
 
+  /** The snow report: today's weather, the forecast and every trail's conditions. */
+  snowReportHtml() {
+    const w = this.world;
+    const W = w.weather;
+    if (w.inSummer || !W) {
+      return `<div class="sub">No snow report in summer. ${W ? `Opening day is in ${esc(openingMonthName(w.hemisphere))}; the snow year shows on opening day.` : ''}</div>
+        <div class="tip">Snowmaking is a trail upgrade: tap a trail to install it. In summer it’s ready for opening day.</div>`;
+    }
+    const t = W.today;
+    const rows = [...w.trails.values()]
+      .sort((a, b) => a.difficulty - b.difficulty || a.name.localeCompare(b.name))
+      .map((trail) => {
+        const surface = trailSurface(w, trail);
+        const tag = trail.snowClosed ? '<i class="surface-tag closed">Closed</i>' : `<i class="surface-tag ${surface}">${esc(SURFACES[surface].name)}</i>`;
+        return `<div class="row"><span>${sym(trail.difficulty)} ${esc(trail.name)}${trail.snowmaking ? ' ❄' : ''}</span><b>${trailDepth(w, trail)} cm${tag}</b></div>`;
+      })
+      .join('');
+    const held = [...w.lifts.values()].filter((l) => l.windHold).map((l) => l.name);
+    return `<div class="snow-head"><i class="wx-big clock-free wx-${t.type}">${weatherIcon(t.type)}</i>
+        <div><b>${esc(WEATHER[t.type].name)}${W.powderDay ? ' · Powder day!' : ''}</b>
+        <span>${Math.round(t.temp)}°C mid-mountain${t.snowfall ? ` · ${t.snowfall} cm today` : ''}</span></div></div>
+      <div class="row"><span>${esc(SNOW_YEARS[W.year].name)}</span><b>${Math.round(W.bands[0])} cm base · ${Math.round(W.bands[W.bands.length - 1])} cm top</b></div>
+      ${W.tomorrow && !(w.seasonsOn && w.season.day >= WINTER_DAYS) ? `<div class="row"><span>Tomorrow</span><b class="forecast">${weatherIcon(W.tomorrow.type)}${esc(forecastText(W.tomorrow))}</b></div>` : ''}
+      ${held.length ? `<div class="status">Wind hold until noon: ${esc(held.join(', '))}</div>` : ''}
+      <div class="section-title">Trails</div>
+      ${rows || '<div class="sub">No trails yet.</div>'}
+      <div class="sub" style="margin-top:8px">❄ = snowmaking. Grooming turns moguls and ice into corduroy overnight. Powder delights good skiers and swamps beginners.</div>`;
+  }
+
   resortHtml() {
     const w = this.world;
     const tab = this.resortTab;
-    const tabs = [['money', 'Money'], ['research', 'Research'], ['goals', 'Goals']]
+    const tabs = [['money', 'Money'], ['snow', 'Snow'], ['research', 'Research'], ['goals', 'Goals']]
       .filter(([id]) => id !== 'money' || w.rules.money)
       .map(([id, label]) => `<button data-act="tab" data-tab="${id}" class="${tab === id ? 'on' : ''}">${label}</button>`)
       .join('');
@@ -1456,7 +1581,7 @@ class Game {
       const word = demand > 1.1 ? 'A bargain: crowds will come' : demand > 0.9 ? 'Fair: guests are happy to pay' : demand > 0.6 ? 'Pricey: fewer guests, some grumbling' : 'Too expensive: most guests stay away';
       const L = w.ledger;
       const c = dailyCosts(w);
-      const lifts = [...w.lifts.values()].reduce((sum, l) => sum + LIFT_ECON[l.type].upkeep, 0);
+      const lifts = [...w.lifts.values()].reduce((sum, l) => sum + liftUpkeep(l), 0);
       body = `
         <div class="cash-line"><span>Cash</span><b>${money(w.cash)}</b></div>
         <div class="row"><span>Reputation</span><b>${starsHtml(w.reputation)}</b></div>
@@ -1478,6 +1603,7 @@ class Game {
           ${L.building ? `<div class="row"><span>Building</span><b class="neg">−${money(L.building)}</b></div>` : ''}
           ${L.upgrades ? `<div class="row"><span>Upgrades</span><b class="neg">−${money(L.upgrades)}</b></div>` : ''}
           ${L.research ? `<div class="row"><span>Research</span><b class="neg">−${money(L.research)}</b></div>` : ''}
+          ${L.snowmaking ? `<div class="row"><span>Snowmaking last night</span><b class="neg">−${money(L.snowmaking)}</b></div>` : ''}
         </div>
         ${w.inSummer ? this.summerBillsHtml() : `<div class="section-title">Bills at closing time</div>
         <div class="ledger">
@@ -1489,6 +1615,8 @@ class Game {
         </div>`}
         ${w.loan ? `<div class="warn">Rescue loan: ${money(w.loan.remaining)} left to repay. Going broke again closes the resort.</div>` : ''}
         <div class="sub" style="margin-top:8px">${{ loan: w.loanUsed ? 'You’ve used your one rescue loan.' : 'If you run out of money, the bank will rescue you once.', gameover: 'If you run out of money, the resort closes.', debt: 'Your cash can go below zero; the bank is patient.' }[w.rules.broke]}</div>`;
+    } else if (tab === 'snow') {
+      body = this.snowReportHtml();
     } else if (tab === 'research') {
       body = `<div class="sub">One project at a time. You pay up front, and it finishes at the end of a day${w.seasonsOn ? ' (in summer, each month counts as a day)' : ''}.</div>`;
       for (const r of researchList(w)) {

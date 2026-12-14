@@ -191,7 +191,7 @@ export function buildLodge(tier) {
 
 export class Snowfall {
   constructor(scene, size) {
-    const count = 380;
+    const count = 760;
     this.size = size;
     const pos = new Float32Array(count * 3);
     this.speed = new Float32Array(count);
@@ -209,14 +209,28 @@ export class Snowfall {
     );
     this.points.frustumCulled = false;
     scene.add(this.points);
+    this.count = count;
+    this.wind = 0;
+    this.setWeather(0.6, 0.2);
+  }
+
+  /** amount 0..1: how much snow is falling; wind 0..1 blows it sideways and faster. */
+  setWeather(amount, wind) {
+    this.amount = amount;
+    this.wind = wind;
+    this.points.visible = amount > 0;
+    this.points.geometry.setDrawRange(0, Math.round(this.count * amount));
+    this.points.material.opacity = 0.5 + 0.25 * amount;
   }
 
   update(dt) {
     const a = this.points.geometry.attributes.position.array;
     const t = performance.now() / 1000;
     for (let i = 0; i < this.speed.length; i++) {
-      a[i * 3 + 1] -= this.speed[i] * dt;
-      a[i * 3] += Math.sin(t + i) * 0.6 * dt;
+      a[i * 3 + 1] -= this.speed[i] * dt * (1 + this.wind * 1.5);
+      a[i * 3] += (Math.sin(t + i) * 0.6 - this.wind * 9) * dt;
+      a[i * 3 + 2] += this.wind * 3 * dt;
+      if (a[i * 3] < 0) a[i * 3] += this.size;
       if (a[i * 3 + 1] < 0) {
         a[i * 3 + 1] = 90;
         a[i * 3] = Math.random() * this.size;

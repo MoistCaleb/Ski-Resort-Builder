@@ -11,6 +11,7 @@ export const DEFAULT_RULES = {
   dayLength: 1, // multiplier on how long a day lasts in real time
   seasons: true, // false = endless winter: every day is a ski day
   pauseSummer: true, // stop the clock when summer starts
+  snowLuck: 'normal', // 'reliable', 'normal' or 'fickle' snow years
 };
 
 /** The choices offered on the new-resort screen. `money` marks rows that only matter in tycoon mode. */
@@ -58,6 +59,15 @@ export const RULE_OPTIONS = [
     choices: [
       { value: true, label: 'Pause', help: 'The clock stops so you can plan the summer’s projects.' },
       { value: false, label: 'Keep going', help: 'Summer runs straight on after the season report.' },
+    ],
+  },
+  {
+    key: 'snowLuck',
+    label: 'Snow',
+    choices: [
+      { value: 'reliable', label: 'Reliable', help: 'Never a thin snow year, and fewer warm spells.' },
+      { value: 'normal', label: 'Normal', help: 'Some winters are thin, some are huge.' },
+      { value: 'fickle', label: 'Fickle', help: 'Thin years and warm spells come often. Snowmaking matters.' },
     ],
   },
   {

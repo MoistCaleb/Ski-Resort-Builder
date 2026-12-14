@@ -428,7 +428,8 @@ test('a summer save loads back in summer', () => {
 
 // ---------------------------------------------------------------- lift stops
 
-import { extensionCost, liftBuildCost } from '../src/sim/economy.js';
+import { extensionCost, liftBuildCost, snowmakingNightCost } from '../src/sim/economy.js';
+import { SNOWMAKING_CM, WIND_HOLD_HEIGHT, WIND_HOLD_UNTIL, surfaceEffect, trailDepth, trailSurface, weatherDemand } from '../src/sim/weather.js';
 
 test('a lift can get another stop: the old top becomes a mid-station', () => {
   const { w, lift, trail } = demoWorld();
@@ -489,4 +490,116 @@ test('skiers ride to the top or get off at the mid-station, and board there', ()
   const { saveToJson: save, loadWorld: load } = { saveToJson, loadWorld };
   const back = load(save(w));
   assert.equal(back.lifts.get(lift.id).stops.length, 1);
+});
+
+// ---------------------------------------------------------------- weather and snow
+
+/** Make tomorrow's weather whatever a test needs. */
+function forceTomorrow(w, type, snowfall, temp) {
+  w.weather.tomorrow = { type, snowfall, temp };
+}
+
+test('a storm night brings a powder day: fresh snow, more guests, powder lovers happy', () => {
+  const { w, trail } = demoWorld();
+  runDay(w);
+  forceTomorrow(w, 'snow', 40, -7);
+  const before = trailDepth(w, trail);
+  w.nextDay();
+  assert.ok(w.weather.powderDay);
+  assert.ok(trailDepth(w, trail) > before + 15);
+  assert.equal(trailSurface(w, trail), 'powder');
+  const expert = { guest: { skill: 4, preference: 'powder' } };
+  const beginner = { guest: { skill: 1, preference: 'groomers' } };
+  assert.ok(surfaceEffect('powder', expert).mood > 3);
+  assert.ok(surfaceEffect('powder', beginner).mood < 0);
+  assert.ok(weatherDemand(w) > 1.1);
+  // Skiers track it out through the day.
+  runDay(w);
+  assert.ok(trail.fresh < 10);
+});
+
+test('storms put high lifts on wind hold until noon', () => {
+  const { w, lift: low } = demoWorld();
+  const res = w.addLift({ x: 60, z: 60 }, { x: 26, z: 26 });
+  assert.ok(res.ok, res.error);
+  const lift = res.lift;
+  assert.ok(lift.top.y > w.terrain.maxHeight * WIND_HOLD_HEIGHT);
+  assert.ok(low.top.y < w.terrain.maxHeight * WIND_HOLD_HEIGHT);
+  runDay(w);
+  forceTomorrow(w, 'storm', 30, -9);
+  w.nextDay();
+  assert.ok(lift.windHold && lift.closed, 'the high lift waits out the wind');
+  assert.ok(!low.windHold && !low.closed, 'the low lift runs');
+  for (let k = 0; k < 6000 && w.minutes < WIND_HOLD_UNTIL + 5; k++) w.update(0.25);
+  assert.equal(lift.closed, false);
+  assert.equal(lift.windHold, false);
+});
+
+test('thin snow closes trails; snowmaking opens them on cold nights, for a price', () => {
+  const { w, trail } = demoWorld();
+  w.weather.bands.fill(5);
+  runDay(w);
+  forceTomorrow(w, 'sun', 0, -8);
+  w.nextDay();
+  assert.ok(trail.snowClosed && trail.closed, 'no snow, no skiing');
+  // Install snowmaking (finishes overnight), then let the guns run.
+  w.cash = 100000;
+  const res = buyUpgrade(w, { kind: 'trail', id: trail.id }, 'trail:snowmaking');
+  assert.ok(res.ok, res.error);
+  runDay(w);
+  forceTomorrow(w, 'sun', 0, -8);
+  w.nextDay();
+  assert.ok(trail.snowmaking);
+  assert.equal(trail.made, SNOWMAKING_CM);
+  assert.equal(w.ledger.snowmaking, snowmakingNightCost(trail.length));
+  assert.ok(!trail.snowClosed && !trail.closed, 'open on made snow');
+  // Too warm for the guns: nothing made, nothing spent.
+  runDay(w);
+  forceTomorrow(w, 'thaw', 0, 6);
+  w.nextDay();
+  assert.equal(w.ledger.snowmaking, 0);
+  // Turned off: they don't run.
+  trail.snowOn = false;
+  runDay(w);
+  forceTomorrow(w, 'sun', 0, -8);
+  w.nextDay();
+  assert.equal(w.ledger.snowmaking, 0);
+});
+
+test('a thaw then a freeze leaves ungroomed trails icy; grooming fixes it', () => {
+  const { w, trail } = demoWorld();
+  trail.grooming = 0;
+  runDay(w);
+  w.weather.today = { type: 'thaw', snowfall: 0, temp: 6 };
+  forceTomorrow(w, 'sun', 0, -9);
+  trail.warmed = true;
+  w.nextDay();
+  assert.equal(trailSurface(w, trail), 'icy');
+  trail.grooming = 2;
+  runDay(w);
+  forceTomorrow(w, 'cloud', 0, -4);
+  w.nextDay();
+  assert.equal(trailSurface(w, trail), 'groomed');
+});
+
+test('weather and snow survive a save', () => {
+  const { w, trail } = demoWorld();
+  runDay(w);
+  forceTomorrow(w, 'snow', 20, -6);
+  w.nextDay();
+  const back = loadWorld(saveToJson(w));
+  assert.deepEqual(back.weather.bands.map(Math.round), w.weather.bands.map(Math.round));
+  assert.equal(back.weather.today.type, 'snow');
+  assert.equal(back.weather.year, w.weather.year);
+  assert.equal(Math.round(back.trails.get(trail.id).fresh), Math.round(trail.fresh));
+});
+
+test('each winter has its own snow year, and the reliable rule never deals a thin one', () => {
+  const years = new Set();
+  for (let seed = 1; seed <= 30; seed++) {
+    const w = new World(seed, { rules: { snowLuck: 'reliable' } });
+    years.add(w.weather.year);
+    assert.notEqual(w.weather.year, 'thin');
+  }
+  assert.ok(years.size >= 2);
 });

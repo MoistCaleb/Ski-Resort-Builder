@@ -10,26 +10,29 @@ export const CAMERA_DIR = new THREE.Vector3(
   Math.cos(AZIMUTH) * Math.cos(ELEVATION),
 ).normalize();
 
-// Sky colors through the day: [minutes, top color, sun color, sun intensity, ambient intensity]
+// Light through the day: [minutes, sky top, sky horizon, sun color, sun intensity, ambient intensity]
 const SKY = [
-  [6.5 * 60, '#2b3a67', '#ffb38a', 0.8, 1.0],
-  [8 * 60, '#e9d6cf', '#ffe2c4', 2.2, 1.9],
-  [9.5 * 60, '#a9d3f0', '#fff6e8', 2.6, 2.1],
-  [14.5 * 60, '#9fcdf0', '#fff3df', 2.6, 2.1],
-  [16 * 60, '#f1c3a1', '#ffcf9c', 2.1, 1.8],
-  [17 * 60, '#c98fa6', '#ffa883', 1.4, 1.4],
-  [18.5 * 60, '#2f3763', '#9da0dd', 0.6, 0.9],
+  [6.5 * 60, '#27305a', '#6b5f8f', '#ffb38a', 0.6, 0.5],
+  [8 * 60, '#78acd9', '#e9dcd2', '#ffeedb', 2.7, 1.0],
+  [9.5 * 60, '#6aa6db', '#cfe6f6', '#fff2de', 2.9, 1.05],
+  [14.5 * 60, '#6aa6db', '#d3e7f5', '#fff0d8', 2.9, 1.05],
+  [16 * 60, '#7d9fd0', '#f5cfb0', '#ffc690', 2.5, 0.95],
+  [17 * 60, '#5b5f9c', '#f0a98c', '#ff9f78', 1.6, 0.8],
+  [18.5 * 60, '#1f2650', '#4a4a7e', '#9da0dd', 0.5, 0.55],
 ];
 
 export class SceneView {
   constructor(canvas, worldSize) {
     this.worldSize = worldSize;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#a9d3f0');
+    this.scene.background = null;
 
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 2000);
     this.target = new THREE.Vector3(worldSize * 0.55, 14, worldSize * 0.55);
@@ -37,12 +40,26 @@ export class SceneView {
     this.minZoom = 0.85;
     this.maxZoom = 9;
 
-    this.hemi = new THREE.HemisphereLight('#eef4ff', '#8e9ab8', 2.1);
+    // Cool sky light from above, blue-grey bounce from below, so shade reads as cold snow.
+    this.hemi = new THREE.HemisphereLight('#dfe9ff', '#6f7fa3', 1.05);
     this.scene.add(this.hemi);
-    this.sun = new THREE.DirectionalLight('#fff4e0', 2.6);
-    // Sun from the front-left so the face is lit and gullies are shaded.
-    this.sun.position.set(worldSize * 0.95, 120, worldSize * 0.35);
-    this.sun.target.position.set(worldSize * 0.4, 0, worldSize * 0.4);
+    // Low sun from the right: slopes facing it glow, the others fall into blue shade.
+    this.sun = new THREE.DirectionalLight('#fff2de', 2.9);
+    const c = worldSize / 2;
+    this.sun.target.position.set(c, 0, c);
+    this.sun.position.set(c + 130, 105, c + 10);
+    this.sun.castShadow = true;
+    const sc = this.sun.shadow.camera;
+    sc.left = -125;
+    sc.right = 125;
+    sc.top = 125;
+    sc.bottom = -125;
+    sc.near = 10;
+    sc.far = 420;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.bias = -0.0006;
+    this.sun.shadow.normalBias = 0.25;
+    this.sun.shadow.radius = 3;
     this.scene.add(this.sun, this.sun.target);
 
     this.raycaster = new THREE.Raycaster();
@@ -135,10 +152,16 @@ export class SceneView {
     const a = SKY[i];
     const b = SKY[i + 1];
     const t = Math.min(1, Math.max(0, (minutes - a[0]) / (b[0] - a[0])));
-    this.scene.background.copy(this._tmpA.set(a[1]).lerp(this._tmpB.set(b[1]), t));
-    this.sun.color.copy(this._tmpA.set(a[2]).lerp(this._tmpB.set(b[2]), t));
-    this.sun.intensity = a[3] + (b[3] - a[3]) * t;
-    this.hemi.intensity = a[4] + (b[4] - a[4]) * t;
+    const top = this._tmpA.set(a[1]).lerp(this._tmpB.set(b[1]), t).getStyle();
+    const horizon = this._tmpA.set(a[2]).lerp(this._tmpB.set(b[2]), t).getStyle();
+    const bg = `linear-gradient(180deg, ${top} 0%, ${horizon} 100%)`;
+    if (bg !== this._bg) {
+      document.body.style.background = bg;
+      this._bg = bg;
+    }
+    this.sun.color.copy(this._tmpA.set(a[3]).lerp(this._tmpB.set(b[3]), t));
+    this.sun.intensity = a[4] + (b[4] - a[4]) * t;
+    this.hemi.intensity = a[5] + (b[5] - a[5]) * t;
     this.dusk = Math.min(1, Math.max(0, (minutes - 15.8 * 60) / 90));
   }
 

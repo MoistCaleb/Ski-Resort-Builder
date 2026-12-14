@@ -300,7 +300,7 @@ export class World {
 
   /** Lifts whose bottom station is in the valley, reachable on foot from the base. */
   baseLifts() {
-    return [...this.lifts.values()].filter((l) => this.terrain.isValley(l.bottom.x, l.bottom.z));
+    return [...this.lifts.values()].filter((l) => this.terrain.isBaseArea(l.bottom.x, l.bottom.z));
   }
 
   /** Trails a skier can start on at the top of a lift: [{trailId, s}]. */
@@ -316,15 +316,15 @@ export class World {
    */
   planTrail(raw) {
     const terrain = this.terrain;
-    if (raw.length < 2) return { ok: false, error: 'Draw a longer trail.' };
+    if (raw.length < 2) return { ok: false, code: 'short', error: 'Draw a longer trail.' };
     const first = raw[0];
     const last = raw[raw.length - 1];
 
     const start = this._snapStart(first);
-    if (!start) return { ok: false, error: "Start your trail at a lift's top station or on another trail." };
+    if (!start) return { ok: false, code: 'start', error: "Start your trail at a lift's top station or on another trail." };
     const end = this._snapEnd(last, start);
     if (!end) {
-      return { ok: false, error: 'End your trail at a lift, another trail, or the base area in the valley.' };
+      return { ok: false, code: 'end', error: 'End your trail at a lift, another trail, or the base area in the valley.' };
     }
 
     // Replace the finger's first and last points with the snapped connection points.
@@ -334,20 +334,41 @@ export class World {
     const pts = resample(smooth(resample([start, ...middle, end], 1), 3), 1);
     const path = buildPath(terrain, pts);
     const rating = rateTrail(path);
-    if (rating.length < 8) return { ok: false, error: 'This trail is too short.' };
+    if (rating.length < 8) return { ok: false, code: 'short', error: 'This trail is too short.' };
 
     // Trails must go downhill (small bumps are fine).
     let lowest = path[0].y;
     for (const p of path) {
       if (p.y > lowest + 0.9) {
-        return { ok: false, error: "Trails can't go uphill. Draw downhill from the start.", path, rating };
+        return { ok: false, code: 'uphill', error: "Trails can't go uphill. Draw downhill from the start.", path, rating };
       }
       lowest = Math.min(lowest, p.y);
     }
     if (!path.every((p) => terrain.inBounds(p.x, p.z, 1))) {
-      return { ok: false, error: 'Keep the trail inside the map.', path, rating };
+      return { ok: false, code: 'bounds', error: 'Keep the trail inside the map.', path, rating };
     }
     return { ok: true, path, rating, start: start.attach, end: end.attach };
+  }
+
+  /**
+   * Check a trail that is still being drawn (it doesn't need a valid end yet).
+   * Returns {ok, code?, error?}.
+   */
+  checkDraft(raw) {
+    if (raw.length < 2) return { ok: true };
+    const start = this._snapStart(raw[0]);
+    if (!start) return { ok: false, code: 'start', error: "Start your trail at a lift's top station or on another trail." };
+    const pts = resample(smooth(resample([start, ...raw.slice(1)], 1), 3), 1);
+    const path = buildPath(this.terrain, pts);
+    let lowest = path[0].y;
+    for (const p of path) {
+      if (p.y > lowest + 0.9) return { ok: false, code: 'uphill', error: "Trails can't go uphill. That last bit was undone." };
+      lowest = Math.min(lowest, p.y);
+    }
+    if (!path.every((p) => this.terrain.inBounds(p.x, p.z, 1))) {
+      return { ok: false, code: 'bounds', error: 'Keep the trail inside the map. That last bit was undone.' };
+    }
+    return { ok: true };
   }
 
   addTrail(raw) {
@@ -417,7 +438,7 @@ export class World {
       }
     }
     if (best) return best;
-    if (this.terrain.isValley(p.x, p.z)) return { d: 0, x: p.x, z: p.z, attach: { kind: 'base' } };
+    if (this.terrain.isBaseArea(p.x, p.z)) return { d: 0, x: p.x, z: p.z, attach: { kind: 'base' } };
     return null;
   }
 
@@ -461,7 +482,7 @@ export class World {
 
   _fallbackEnd(trail) {
     const last = trail.path[trail.path.length - 1];
-    return this.terrain.isValley(last.x, last.z) ? { kind: 'base' } : { kind: 'none' };
+    return this.terrain.isBaseArea(last.x, last.z) ? { kind: 'base' } : { kind: 'none' };
   }
 
   // ---------------------------------------------------------------- network

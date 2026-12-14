@@ -89,6 +89,22 @@ test('a full day runs: skiers ride, ski, and improve', () => {
   assert.ok(improved.length > 0);
 });
 
+test('the gentle ground above the lodge counts as the base area', () => {
+  const t = new Terrain({ seed: 1 });
+  const lodge = t.base.lodge;
+  assert.ok(t.isBaseArea(lodge.x - 8, lodge.z - 8));
+  assert.ok(!t.isBaseArea(40, 40));
+});
+
+test('a draft trail can pause before reaching an end', () => {
+  const { w, lift } = demoWorld();
+  const top = lift.top;
+  const draft = [{ x: top.x, z: top.z }, { x: top.x + 8, z: top.z + 10 }, { x: top.x + 14, z: top.z + 20 }];
+  assert.ok(w.checkDraft(draft).ok);
+  assert.equal(w.planTrail(draft).code, 'end');
+  assert.equal(w.checkDraft([...draft, { x: top.x - 20, z: top.z - 20 }]).code, 'uphill');
+});
+
 test('removing a lift sends its riders walking', () => {
   const { w, lift } = demoWorld();
   while (w.minutes < 10 * 60) w.update(0.25);

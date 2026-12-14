@@ -3,11 +3,11 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-const SNOW = new THREE.Color('#f4f7fc');
-const SNOW_SHADE = new THREE.Color('#dfe7f3');
-const ROCK = new THREE.Color('#7b7884');
-const ROCK_DARK = new THREE.Color('#5d5a66');
-const VALLEY = new THREE.Color('#f1f2f5');
+const SNOW = new THREE.Color('#f2f5fa');
+const SNOW_SHADE = new THREE.Color('#d2dcea');
+const ROCK = new THREE.Color('#77707a');
+const ROCK_DARK = new THREE.Color('#5a5360');
+const VALLEY = new THREE.Color('#f3f2ef');
 
 export function buildTerrainMesh(terrain) {
   const res = terrain.resolution;
@@ -32,10 +32,11 @@ export function buildTerrainMesh(terrain) {
     const cz = (a[2] + b[2] + d[2]) / 3;
     const cy = (a[1] + b[1] + d[1]) / 3;
     const jitter = (Math.sin(cx * 12.9898 + cz * 78.233) * 43758.5453) % 1;
-    if (slope > 42) {
-      col.copy(ROCK).lerp(ROCK_DARK, Math.abs(jitter));
-    } else if (slope > 36) {
-      col.copy(SNOW_SHADE).lerp(ROCK, (slope - 36) / 5 * 0.7);
+    if (slope > 47) {
+      col.copy(ROCK).lerp(ROCK_DARK, Math.abs(jitter) * 0.6);
+    } else if (slope > 37) {
+      // Wind-scoured snow fading gently into rock, so cliffs don't look like stripes.
+      col.copy(SNOW_SHADE).lerp(ROCK, ((slope - 37) / 10) * 0.55);
     } else if (terrain.isValley(cx, cz)) {
       col.copy(VALLEY).offsetHSL(0, 0, jitter * 0.015);
     } else {
@@ -70,6 +71,8 @@ export function buildTerrainMesh(terrain) {
   geo.computeVertexNormals();
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
   const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  mesh.castShadow = true;
 
   const group = new THREE.Group();
   group.add(mesh);
@@ -84,9 +87,9 @@ function buildSkirt(terrain) {
   const bottom = -7;
   const positions = [];
   const colors = [];
-  const top = new THREE.Color('#8c6b55');
-  const low = new THREE.Color('#5a4438');
-  const snowLip = new THREE.Color('#e9eef6');
+  const top = new THREE.Color('#a48a78');
+  const low = new THREE.Color('#7d6a62');
+  const snowLip = new THREE.Color('#eef2f8');
   const edges = [
     (k) => [k * c, terrain._rawHeight(k, res), res * c], // near-left edge (z = max)
     (k) => [res * c, terrain._rawHeight(res, k), k * c], // near-right edge (x = max)
@@ -137,14 +140,16 @@ export class TreesView {
     const cap = new THREE.ConeGeometry(0.38, 0.6, 6).translate(0, 2.75, 0);
     const trunk = new THREE.CylinderGeometry(0.14, 0.18, 0.7, 5).translate(0, 0.35, 0);
     const geo = mergeGeometries([
-      colored(lower, '#3d7a58'),
-      colored(upper, '#4c8c66'),
+      colored(lower, '#2f6b55'),
+      colored(upper, '#3b7d62'),
       colored(cap, '#eef3f8'),
       colored(trunk, '#6b4a36'),
     ]);
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
     this.mesh = new THREE.InstancedMesh(geo, mat, terrain.trees.length);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.castShadow = true;
+    this.mesh.receiveShadow = true;
     const color = new THREE.Color();
     terrain.trees.forEach((tree, i) => {
       const shade = 0.85 + ((i * 7919) % 100) / 100 * 0.2;

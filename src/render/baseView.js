@@ -63,13 +63,19 @@ export function buildBase(terrain) {
   cars.position.set(parking.x, parking.y + 0.1, parking.z);
   cars.rotation.y = Math.PI / 4;
   group.add(cars);
+  group.traverse((o) => {
+    if (o.isMesh) {
+      o.castShadow = true;
+      o.receiveShadow = true;
+    }
+  });
   group.userData.windows = windowMat;
   return group;
 }
 
 export class Snowfall {
   constructor(scene, size) {
-    const count = 900;
+    const count = 380;
     this.size = size;
     const pos = new Float32Array(count * 3);
     this.speed = new Float32Array(count);
@@ -83,7 +89,7 @@ export class Snowfall {
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     this.points = new THREE.Points(
       geo,
-      new THREE.PointsMaterial({ color: '#ffffff', size: 2.2, sizeAttenuation: false, transparent: true, opacity: 0.85 }),
+      new THREE.PointsMaterial({ color: '#ffffff', size: 2, sizeAttenuation: false, transparent: true, opacity: 0.55 }),
     );
     this.points.frustumCulled = false;
     scene.add(this.points);

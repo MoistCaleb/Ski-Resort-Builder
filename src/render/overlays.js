@@ -23,6 +23,47 @@ export class Overlays {
       this.group.remove(c);
       c.geometry?.dispose();
     }
+    this.handle = null;
+  }
+
+  /** A paused trail: the line so far plus a pulsing ring to keep drawing from. */
+  showDraft(points) {
+    this.showTrail(points);
+    const end = points[points.length - 1];
+    this.handle = this._ring(end.x, end.z, '#ffffff', 2.6);
+    const dot = new THREE.Mesh(
+      new THREE.CircleGeometry(0.9, 20).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: '#e0703a', depthTest: false }),
+    );
+    dot.position.copy(this.handle.position);
+    dot.renderOrder = 23;
+    this.group.add(this.handle, dot);
+  }
+
+  /** Soft shading over the base area, where guests can walk. */
+  _buildBaseArea() {
+    const t = this.world.terrain;
+    const step = t.cell;
+    const positions = [];
+    for (let z = 0; z < t.size; z += step) {
+      for (let x = 0; x < t.size; x += step) {
+        if (!t.isBaseArea(x + step / 2, z + step / 2)) continue;
+        const v = (px, pz) => [px, t.heightAt(px, pz) + 0.15, pz];
+        const a = v(x, z);
+        const b = v(x + step, z);
+        const c = v(x + step, z + step);
+        const d = v(x, z + step);
+        positions.push(...a, ...c, ...b, ...a, ...d, ...c);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    const mesh = new THREE.Mesh(
+      geo,
+      new THREE.MeshBasicMaterial({ color: '#f2b84b', transparent: true, opacity: 0.22, depthWrite: false }),
+    );
+    mesh.renderOrder = 2;
+    return mesh;
   }
 
   /** Live preview of a trail while the finger is down (or waiting for confirm). */
@@ -99,7 +140,11 @@ export class Overlays {
     if (this.markerRevision !== world.revision || this.markerMode !== mode) {
       for (const c of [...this.markers.children]) {
         this.markers.remove(c);
-        c.geometry?.dispose();
+        if (c !== this.baseArea) c.geometry?.dispose();
+      }
+      if (mode === 'lift' || mode === 'trail') {
+        this.baseArea = this.baseArea || this._buildBaseArea();
+        this.markers.add(this.baseArea);
       }
       if (mode === 'trail') {
         for (const lift of world.lifts.values()) {
@@ -113,7 +158,8 @@ export class Overlays {
       this.markerMode = mode;
     }
     const pulse = 1 + Math.sin(performance.now() / 260) * 0.12;
-    for (const m of this.markers.children) m.scale.setScalar(pulse);
+    for (const m of this.markers.children) if (m !== this.baseArea) m.scale.setScalar(pulse);
+    if (this.handle) this.handle.scale.setScalar(1 + Math.sin(performance.now() / 200) * 0.18);
   }
 }
 

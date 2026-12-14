@@ -21,7 +21,7 @@ export class Terrain {
    * @param {number} [opts.resolution] grid cells per side
    * @param {number} [opts.size] world units per side
    */
-  constructor({ seed, resolution = 128, size = 160 }) {
+  constructor({ seed, resolution = 96, size = 160 }) {
     this.seed = seed;
     this.resolution = resolution;
     this.size = size;
@@ -73,7 +73,7 @@ export class Terrain {
 
         // Ridges and gullies that run down the fall line (stretched noise).
         const gully = fbm(noiseB, v * 3.6, u * 1.4, 3);
-        h += profile * 7 * gully;
+        h += profile * 11 * gully;
 
         // General lumpiness, stronger higher up.
         h += (0.25 + profile) * 3.2 * fbm(noiseC, x * 0.035, z * 0.035, 4);
@@ -129,6 +129,16 @@ export class Terrain {
   /** The flat valley floor where the base area and town go. */
   isValley(x, z) {
     return this.along(x, z) > this.valleyStart && this.heightAt(x, z) < 2;
+  }
+
+  /**
+   * The base area: the valley floor plus the gentle ground just above it.
+   * Guests can walk anywhere in here, so lifts that start here are reachable on foot
+   * and trails that end here bring skiers home.
+   */
+  isBaseArea(x, z) {
+    if (!this.inBounds(x, z, 1)) return false;
+    return this.along(x, z) > this.valleyStart - 0.1 && this.heightAt(x, z) < 5 && this.slopeAt(x, z) < 16;
   }
 
   /**
@@ -194,8 +204,11 @@ export class Terrain {
       const h = this.heightAt(x, z);
       if (h < 1.6 || h > treeline) continue;
       if (this.slopeAt(x, z) > 40) continue;
-      // Forest patches, thinning toward the treeline.
-      const density = 0.4 + 0.7 * noise(x * 0.06, z * 0.06) - (h / treeline) * 0.45;
+      // Forests in clear patches with open meadows between, thinning toward the treeline.
+      const patch = noise(x * 0.045, z * 0.045) + 0.35 * noise(x * 0.13 + 50, z * 0.13);
+      const edge = 0.12 + (h / treeline) * 0.35;
+      if (patch < edge) continue;
+      const density = Math.min(0.9, (patch - edge) * 3.2);
       if (rng.next() > density) continue;
       trees.push({
         x,

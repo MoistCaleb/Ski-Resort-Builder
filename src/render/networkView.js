@@ -13,7 +13,8 @@ export function difficultyTint(id) {
 }
 
 /** A ribbon that follows the ground along a path. colors: one THREE.Color per point. */
-export function ribbonGeometry(terrain, path, width, lift, colors) {
+export function ribbonGeometry(terrain, path, width, lift, colors, fadeEdges = false) {
+  const edgeColor = new THREE.Color();
   const positions = [];
   const cols = [];
   const indices = [];
@@ -33,7 +34,8 @@ export function ribbonGeometry(terrain, path, width, lift, colors) {
       const x = path[i].x + px * half * k;
       const z = path[i].z + pz * half * k;
       positions.push(x, terrain.heightAt(x, z) + lift, z);
-      const c = colors[i];
+      let c = colors[i];
+      if (fadeEdges && Math.abs(k) === 1) c = edgeColor.copy(c).lerp(SNOW, 0.6);
       cols.push(c.r, c.g, c.b);
     }
     if (i > 0) {
@@ -122,6 +124,7 @@ export class NetworkView {
     this.chairs = new THREE.InstancedMesh(CHAIR_GEO, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }), 3000);
     this.chairs.count = 0;
     this.chairs.frustumCulled = false;
+    this.chairs.castShadow = true;
     scene.add(this.chairs);
     this.highlight = new THREE.Group();
     scene.add(this.highlight);
@@ -152,8 +155,9 @@ export class NetworkView {
     for (const trail of world.trails.values()) {
       const tint = difficultyTint(trail.difficulty);
       const colors = trail.path.map(() => tint);
-      const mesh = new THREE.Mesh(ribbonGeometry(terrain, trail.path, TRAIL_WIDTH, 0.12, colors), trailMat);
+      const mesh = new THREE.Mesh(ribbonGeometry(terrain, trail.path, TRAIL_WIDTH, 0.12, colors, true), trailMat);
       mesh.renderOrder = 1;
+      mesh.receiveShadow = true;
       this.group.add(mesh);
       // Sign a little way down from the start, beside the trail.
       const p = trail.path[Math.min(trail.path.length - 1, 4)];
@@ -197,6 +201,12 @@ export class NetworkView {
         this.group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), cableMat));
       }
     }
+    this.group.traverse((o) => {
+      if (o.isMesh && o.renderOrder === 0) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+      }
+    });
     this.revision = world.revision;
   }
 

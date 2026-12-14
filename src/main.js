@@ -61,7 +61,7 @@ class Game {
       dragStart: (x, y) => this.onDragStart(x, y),
       dragMove: (x, y) => this.onDragMove(x, y),
       dragEnd: () => this.onDragEnd(),
-      dragCancel: () => this.cancelDrawing(),
+      dragCancel: () => this.onDrawInterrupted(),
       pan: (x0, y0, x1, y1) => this.onPan(x0, y0, x1, y1),
       zoom: (f, x, y) => {
         this.follow = false;
@@ -107,13 +107,15 @@ class Game {
 
     const portrait = window.innerHeight > window.innerWidth;
     this.view.zoom = portrait ? 1.45 : 1.1;
-    this.view.target.set(terrain.size * 0.5, 16, terrain.size * 0.5);
+    // Frame the mountain with the base area in view above the tool bar.
+    this.view.target.set(terrain.size * 0.57, 12, terrain.size * 0.57);
     this.view.updateCamera();
     this.selection = null;
     this.follow = false;
     this.summaryShown = false;
     this.pending = null;
-    this.drawing = null;
+    this.drawing = false;
+    this.draft = null;
     this.liftStart = null;
     this.setMode('explore');
   }
@@ -122,7 +124,7 @@ class Game {
 
   setMode(mode) {
     this.mode = mode;
-    this.cancelDrawing();
+    this.clearDraft();
     this.liftStart = null;
     this.pending = null;
     this.overlays.clear();
@@ -141,11 +143,11 @@ class Game {
     } else if (this.mode === 'lift') {
       text = this.liftStart
         ? 'Now tap where the top station goes, higher up the mountain.'
-        : 'Tap where the bottom station goes. The flat valley near the lodge is a good start.';
+        : 'Tap where the bottom station goes. Inside the shaded base area, guests can walk to it.';
     } else if (this.mode === 'trail') {
       text = w.lifts.size === 0
         ? 'Build a lift first. Trails start at the top of a lift.'
-        : 'Drag from a lift top (white ring) or an existing trail, down the mountain to a lift, trail or the valley.';
+        : 'Drag down from a lift top (white ring) or a trail. Lift your finger anytime to move the camera.';
     } else if (this.mode === 'remove') {
       text = 'Tap a trail or lift to remove it.';
     }
@@ -178,40 +180,118 @@ class Game {
     }
   }
 
+  // Trail drawing works in strokes. Lifting your finger pauses the trail: move or
+  // zoom the camera, then drag from the ring at its end to keep going. The trail is
+  // offered for building as soon as it reaches a lift, another trail or the base area.
+
   onDragStart(sx, sy) {
     if (this.mode !== 'trail' || this.pending) return false;
     const p = this.groundAt(sx, sy);
     if (!p) return false;
-    if (!this.world._snapStart(p)) return false; // not on a lift top or trail: pan instead
-    this.drawing = [p];
+    if (this.draft) {
+      const end = this.draft.points[this.draft.points.length - 1];
+      const s = this.view.worldToScreen(end.x, end.y, end.z);
+      const near = Math.hypot(s.x - sx, s.y - sy) < 48 || Math.hypot(p.x - end.x, p.z - end.z) < 4;
+      if (!near) return false; // drag elsewhere pans the camera
+      this.draft.strokes.push(this.draft.points.length);
+    } else {
+      if (!this.world._snapStart(p)) return false; // not on a lift top or trail: pan instead
+      this.draft = { points: [p], strokes: [0] };
+    }
+    this.drawing = true;
+    this.pointer = { x: sx, y: sy };
     this.hud.hideCard();
     return true;
   }
 
   onDragMove(sx, sy) {
     if (!this.drawing) return;
+    this.pointer = { x: sx, y: sy };
     const p = this.groundAt(sx, sy);
     if (!p) return;
-    const last = this.drawing[this.drawing.length - 1];
+    const pts = this.draft.points;
+    const last = pts[pts.length - 1];
     if (Math.hypot(p.x - last.x, p.z - last.z) < 0.7) return;
-    this.drawing.push(p);
-    this.overlays.showTrail(this.drawing);
+    pts.push(p);
+    this.overlays.showTrail(pts);
   }
 
   onDragEnd() {
     if (!this.drawing) return;
-    const raw = this.drawing;
-    this.drawing = null;
-    const plan = this.world.planTrail(raw);
-    if (!plan.ok) {
-      this.overlays.showTrail(raw, true);
-      this.hud.toast(plan.error, 'error');
-      setTimeout(() => {
-        if (!this.pending && !this.drawing) this.overlays.clear();
-      }, 1200);
+    this.endStroke(false);
+  }
+
+  /** A second finger touched down while drawing: pause so the camera can move. */
+  onDrawInterrupted() {
+    if (!this.drawing) return;
+    this.endStroke(true);
+  }
+
+  endStroke(pauseOnly) {
+    this.drawing = false;
+    this.pointer = null;
+    const draft = this.draft;
+    if (!draft) return;
+    const check = this.world.checkDraft(draft.points);
+    if (!check.ok) {
+      this.hud.toast(check.error, 'error');
+      this.undoStroke();
       return;
     }
-    this.pending = { kind: 'trail', raw, plan };
+    if (!pauseOnly) {
+      const plan = this.world.planTrail(draft.points);
+      if (plan.ok) return this.offerTrail(plan);
+      if (plan.code !== 'end' && plan.code !== 'short') {
+        this.hud.toast(plan.error, 'error');
+        this.undoStroke();
+        return;
+      }
+    }
+    this.showDraft();
+  }
+
+  /** Show the paused trail with its handle and the in-progress card. */
+  showDraft() {
+    const draft = this.draft;
+    if (!draft || draft.points.length < 2) {
+      this.clearDraft();
+      return;
+    }
+    this.overlays.showDraft(draft.points);
+    this.hud.showCard(
+      `<h2>Trail in progress</h2>
+       <div class="sub">Move or zoom the camera if you need to, then drag from the pulsing ring to keep drawing.
+       Finish at a lift, another trail, or the shaded base area.</div>`,
+      [
+        { label: 'Cancel', kind: 'ghost', onClick: () => this.clearDraft() },
+        { label: 'Undo', kind: 'ghost', onClick: () => this.undoStroke() },
+      ],
+      { closable: false },
+    );
+  }
+
+  undoStroke() {
+    const draft = this.draft;
+    if (!draft) return;
+    this.pending = null;
+    const start = draft.strokes.pop() ?? 0;
+    draft.points.length = Math.max(1, start);
+    if (!draft.strokes.length || draft.points.length < 2) return this.clearDraft();
+    this.showDraft();
+  }
+
+  clearDraft() {
+    this.draft = null;
+    this.drawing = false;
+    this.pointer = null;
+    this.pending = null;
+    this.overlays?.clear();
+    this.hud.hideCard();
+    this.updateHint();
+  }
+
+  offerTrail(plan) {
+    this.pending = { kind: 'trail', raw: this.draft.points.slice(), plan };
     this.overlays.showTrail(plan.path);
     const r = plan.rating;
     const d = DIFFICULTIES[r.difficulty];
@@ -228,16 +308,37 @@ class Game {
        <div class="row"><span>From</span><b>${esc(startText)}</b></div>
        <div class="row"><span>To</span><b>${esc(endText)}</b></div>`,
       [
-        { label: 'Redraw', kind: 'ghost', onClick: () => this.cancelPending() },
+        { label: 'Cancel', kind: 'ghost', onClick: () => this.clearDraft() },
+        { label: 'Undo', kind: 'ghost', onClick: () => this.undoStroke() },
         { label: 'Build trail', kind: 'primary', onClick: () => this.confirmTrail() },
       ],
       { closable: false },
     );
   }
 
+  /** While drawing near a screen edge, scroll the camera so long trails fit. */
+  edgeScroll(dt) {
+    if (!this.drawing || !this.pointer) return;
+    const margin = 56;
+    const { x, y } = this.pointer;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    let dx = 0;
+    let dy = 0;
+    if (x < margin) dx = -(margin - x) / margin;
+    if (x > w - margin) dx = (x - (w - margin)) / margin;
+    if (y < margin + 50) dy = -(margin + 50 - y) / margin;
+    if (y > h - margin - 90) dy = (y - (h - margin - 90)) / margin;
+    if (!dx && !dy) return;
+    const speed = 420 * dt; // pixels per second at full push
+    const cx = w / 2;
+    const cy = h / 2;
+    this.onPan(cx + dx * speed, cy + dy * speed, cx, cy);
+    this.onDragMove(x, y);
+  }
+
   cancelDrawing() {
-    this.drawing = null;
-    if (!this.pending) this.overlays?.clear();
+    this.clearDraft();
   }
 
   cancelPending() {
@@ -251,9 +352,7 @@ class Game {
   confirmTrail() {
     if (!this.pending || this.pending.kind !== 'trail') return;
     const result = this.world.addTrail(this.pending.raw);
-    this.pending = null;
-    this.overlays.clear();
-    this.hud.hideCard();
+    this.clearDraft();
     if (!result.ok) return this.hud.toast(result.error, 'error');
     this.hud.toast(`${result.trail.name} is open!`, 'good');
     this.updateHint();
@@ -280,7 +379,7 @@ class Game {
       return;
     }
     const lift = plan.lift;
-    const inValley = this.world.terrain.isValley(lift.bottom.x, lift.bottom.z);
+    const inValley = this.world.terrain.isBaseArea(lift.bottom.x, lift.bottom.z);
     this.pending = { kind: 'lift', a, b: p };
     this.hud.showCard(
       `<h2>New double chairlift</h2>
@@ -291,7 +390,7 @@ class Game {
          <div class="stat"><b>${Math.round(lift.rideSeconds * MINUTES_PER_SECOND)} min</b><span>Ride</span></div>
        </div>
        <div class="row"><span>Towers</span><b>${lift.towers.length - 2}</b></div>
-       ${inValley ? '' : '<div class="warn">The bottom station isn’t in the valley, so skiers can only reach it by a trail.</div>'}`,
+       ${inValley ? '' : '<div class="warn">This bottom station is outside the shaded base area, so guests can’t walk to it. Skiers will only reach it by a trail that ends there.</div>'}`,
       [
         { label: 'Cancel', kind: 'ghost', onClick: () => this.cancelPending() },
         { label: 'Build lift', kind: 'primary', onClick: () => this.confirmLift() },
@@ -482,11 +581,11 @@ class Game {
   liftCard(lift) {
     const w = this.world;
     const tops = w.liftTopOptions(lift.id);
-    const inValley = w.terrain.isValley(lift.bottom.x, lift.bottom.z);
+    const inValley = w.terrain.isBaseArea(lift.bottom.x, lift.bottom.z);
     const wait = w.waitMinutes(lift);
     const warnings = [];
     if (!tops.length) warnings.push('No trails start at the top, so skiers won’t ride it. Draw one with the Trail tool.');
-    if (!inValley) warnings.push('The bottom station is up on the mountain, so skiers can only reach it by a trail.');
+    if (!inValley) warnings.push('The bottom station is outside the base area, so skiers can only reach it by a trail that ends there.');
     return `<h2>${esc(lift.name)}</h2>
       <div class="sub">Double chairlift</div>
       <div class="stats">
@@ -579,6 +678,7 @@ class Game {
     const selectedSkier = this.selection?.kind === 'skier' ? this.selection.id : null;
     this.skiersView.update(selectedSkier);
     this.overlays.updateMarkers(this.mode);
+    this.edgeScroll(dt);
     this.snow.update(dt);
     this.view.setTimeOfDay(w.minutes);
 

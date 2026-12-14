@@ -39,6 +39,7 @@ export class SkiersView {
       const mesh = new THREE.InstancedMesh(p.geo, new THREE.MeshLambertMaterial({ flatShading: true }), MAX);
       mesh.count = 0;
       mesh.frustumCulled = false;
+      mesh.castShadow = true;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       mesh.setColorAt(0, new THREE.Color());
       scene.add(mesh);

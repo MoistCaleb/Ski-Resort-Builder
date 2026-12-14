@@ -327,7 +327,9 @@ class Game {
     let action = null;
     const paused = w.speed === 0 && w.phase === 'running' && !this.title?.open;
     if (this.mode === 'explore' && paused && w.lifts.size > 0) {
-      text = w.rules.money
+      text = w.inSummer
+        ? 'Paused for summer. Plan your projects, then start the clock.'
+        : w.rules.money
         ? 'Paused. Set prices from the lift ticket up top, or tap anything to upgrade it. Time starts when you’re ready.'
         : 'Paused. Look around and plan; time starts when you’re ready.';
       action = { label: 'Start the clock', act: 'play' };
@@ -955,6 +957,11 @@ class Game {
     }
     if (act === 'menu-rename') return this.renameDialog({ kind: 'resort' }, w.resortName, () => this.openMenu());
     if (act === 'menu-help') return this.showHelp();
+    if (act === 'menu-pause-summer') {
+      w.rules.pauseSummer = w.rules.pauseSummer === false;
+      el.textContent = `Pause when summer starts: ${w.rules.pauseSummer ? 'On' : 'Off'}`;
+      return;
+    }
     if (act === 'menu-title') return this.goToTitle();
     if (act === 'menu-save') {
       this.hud.hideModal();
@@ -1152,6 +1159,7 @@ class Game {
        <div class="menu-list">
          <button class="btn" data-act="menu-save">Save game</button>
          <button class="btn" data-act="menu-rename">Rename resort</button>
+         ${w.seasonsOn ? `<button class="btn" data-act="menu-pause-summer">Pause when summer starts: ${r.pauseSummer !== false ? 'On' : 'Off'}</button>` : ''}
          <button class="btn" data-act="menu-help">How to play</button>
          <button class="btn" data-act="menu-title">Main menu</button>
        </div>`,

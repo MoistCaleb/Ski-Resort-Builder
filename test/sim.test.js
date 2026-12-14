@@ -357,6 +357,8 @@ test('a winter runs WINTER_DAYS days, then summer, passes and a new year', () =>
   w.nextDay();
   assert.equal(w.season.phase, 'summer');
   assert.equal(w.skiers.size, 0);
+  assert.equal(w.speed, 0, 'summer starts paused');
+  w.speed = 1;
   // Summer: the lift earns a little and costs a little each month.
   const before = w.cash;
   for (let k = 0; k < 200 && w.season.month === 0; k++) w.update(0.25);
@@ -374,6 +376,18 @@ test('a winter runs WINTER_DAYS days, then summer, passes and a new year', () =>
   assert.equal(w.day, WINTER_DAYS + 1);
   runDay(w);
   assert.ok(w.stats.passVisits > 0, 'pass holders come back');
+});
+
+test('the summer pause can be turned off', () => {
+  const { w } = demoWorld();
+  w.rules.pauseSummer = false;
+  w.season.day = WINTER_DAYS;
+  runDay(w);
+  assert.ok(w.lastSummary.seasonEnd);
+  w.speed = 2;
+  w.nextDay();
+  assert.equal(w.season.phase, 'summer');
+  assert.equal(w.speed, 2);
 });
 
 test('holidays bring crowds, and winter construction costs more', () => {

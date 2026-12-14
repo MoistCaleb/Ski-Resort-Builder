@@ -10,6 +10,7 @@ export const DEFAULT_RULES = {
   injuries: true,
   dayLength: 1, // multiplier on how long a day lasts in real time
   seasons: true, // false = endless winter: every day is a ski day
+  pauseSummer: true, // stop the clock when summer starts
 };
 
 /** The choices offered on the new-resort screen. `money` marks rows that only matter in tycoon mode. */
@@ -48,6 +49,15 @@ export const RULE_OPTIONS = [
     choices: [
       { value: true, label: 'Summer & winter', help: 'Build in summer, ski in winter. Holidays, season passes and a yearly report.' },
       { value: false, label: 'Endless winter', help: 'No summers: every day is a ski day.' },
+    ],
+  },
+  {
+    key: 'pauseSummer',
+    label: 'When summer starts',
+    seasons: true,
+    choices: [
+      { value: true, label: 'Pause', help: 'The clock stops so you can plan the summer’s projects.' },
+      { value: false, label: 'Keep going', help: 'Summer runs straight on after the season report.' },
     ],
   },
   {

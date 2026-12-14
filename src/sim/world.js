@@ -402,7 +402,11 @@ export class World {
       return;
     }
     if (last?.type === 'preseason') return this._startWinter();
-    if (last?.seasonEnd) return this._enterSummer(0);
+    if (last?.seasonEnd) {
+      // Summer starts paused (unless that rule is off), like a new resort.
+      if (this.rules.pauseSummer !== false) this.speed = 0;
+      return this._enterSummer(0);
+    }
     this.season.day += 1;
     this.day += 1;
     this.skiers.clear();

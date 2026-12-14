@@ -220,7 +220,7 @@ export class TitleScreen {
 
   rulesHtml() {
     const r = this.setup.rules;
-    return RULE_OPTIONS.filter((o) => !o.money || r.money)
+    return RULE_OPTIONS.filter((o) => (!o.money || r.money) && (!o.seasons || r.seasons))
       .map((o) => {
         const current = o.choices.find((c) => c.value === r[o.key]) || o.choices[0];
         const buttons = o.choices

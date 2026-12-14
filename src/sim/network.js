@@ -231,7 +231,7 @@ function withDir(path, i, t) {
  * Plan a lift between two taps. The lower point becomes the bottom station.
  * Returns {ok, error?, lift?} where lift holds the geometry (no id yet).
  */
-export function planLift(terrain, a, b, type = 'double') {
+export function planLift(terrain, a, b, type = 'double', stationDs = []) {
   const spec = LIFT_TYPES[type];
   let bottom = { x: a.x, z: a.z };
   let top = { x: b.x, z: b.z };
@@ -251,7 +251,7 @@ export function planLift(terrain, a, b, type = 'double') {
     return { ok: false, error: 'A station is on ground that is too steep.' };
   }
 
-  const towers = placeTowers(terrain, bottom, top, spec);
+  const towers = placeTowers(terrain, bottom, top, spec, stationDs);
   const dirX = (top.x - bottom.x) / length;
   const dirZ = (top.z - bottom.z) / length;
   const cableLength = cableLengthOf(towers);
@@ -276,7 +276,7 @@ export function planLift(terrain, a, b, type = 'double') {
 }
 
 /** Towers along a lift line, adding extra ones where the cable would hit the ground. */
-function placeTowers(terrain, bottom, top, spec) {
+function placeTowers(terrain, bottom, top, spec, stationDs = []) {
   const length = Math.hypot(top.x - bottom.x, top.z - bottom.z);
   const at = (d) => {
     const t = d / length;
@@ -285,15 +285,21 @@ function placeTowers(terrain, bottom, top, spec) {
     return { d, x, z, ground: terrain.heightAt(x, z) };
   };
   const stationHeight = 3;
-  const ds = [0, length];
-  const count = Math.max(0, Math.round(length / spec.towerSpacing) - 1);
-  for (let k = 1; k <= count; k++) ds.push((length * k) / (count + 1));
+  // Mid-stations are fixed points; regular towers fill the spans between stations.
+  const fixed = [0, ...stationDs, length];
+  const ds = [...fixed];
+  for (let f = 0; f < fixed.length - 1; f++) {
+    const span = fixed[f + 1] - fixed[f];
+    const count = Math.max(0, Math.round(span / spec.towerSpacing) - 1);
+    for (let k = 1; k <= count; k++) ds.push(fixed[f] + (span * k) / (count + 1));
+  }
   ds.sort((p, q) => p - q);
+  const stationSet = new Set(fixed);
 
   const make = (list) =>
-    list.map((d, i) => {
+    list.map((d) => {
       const p = at(d);
-      const isStation = i === 0 || i === list.length - 1;
+      const isStation = stationSet.has(d);
       return { ...p, height: isStation ? stationHeight : spec.towerHeight, y: p.ground + (isStation ? stationHeight : spec.towerHeight) };
     });
 

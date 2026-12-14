@@ -32,6 +32,19 @@ export function liftBuildCost(length) {
   return Math.round((8000 + 60 * length) / 100) * 100;
 }
 
+/** Mid-stations a lift can have (so at most three sections). */
+export const MAX_STOPS = 2;
+/** What building a lift of each tier costs, relative to a double chair. */
+const TIER_BUILD = { double: 1, quad: 1.5, hsquad: 2.2, gondola: 3.6 };
+
+/**
+ * Extending a lift with another stop costs more than building that length new:
+ * the old station is rebuilt as a mid-station and the whole line is re-cabled.
+ */
+export function extensionCost(addedLength, type) {
+  return Math.round((liftBuildCost(addedLength) * 1.35 * (TIER_BUILD[type] || 1) + 3000) / 100) * 100;
+}
+
 // ---------------------------------------------------------------- trails
 
 export const TREE_CLEAR_COST = 60;

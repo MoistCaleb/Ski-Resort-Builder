@@ -301,6 +301,15 @@ export class NetworkView {
       bottom.getObjectByName('snow').visible = isSnowy(this.snowline, lift.bottom.x, lift.bottom.y, lift.bottom.z);
       top.getObjectByName('snow').visible = isSnowy(this.snowline, lift.top.x, lift.top.y, lift.top.z);
       this.group.add(bottom, top);
+      // Mid-stations: a slightly smaller station where the cable passes through.
+      for (const st of lift.stops || []) {
+        const mid = stationMesh(spec.color);
+        mid.scale.set(bottom.scale.x, 0.85, 0.85);
+        mid.position.set(st.x, st.y, st.z);
+        mid.rotation.y = yaw;
+        mid.getObjectByName('snow').visible = isSnowy(this.snowline, st.x, st.y, st.z);
+        this.group.add(mid);
+      }
       for (const t of lift.towers.slice(1, -1)) {
         const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, t.height + 0.4, 6), towerMat);
         pole.position.set(t.x, t.ground + (t.height + 0.4) / 2 - 0.4, t.z);
@@ -377,7 +386,7 @@ export class NetworkView {
     } else if (sel.kind === 'lift') {
       const lift = this.world.lifts.get(sel.id);
       if (!lift) return;
-      for (const st of [lift.bottom, lift.top]) {
+      for (const st of [lift.bottom, ...(lift.stops || []), lift.top]) {
         const ring = new THREE.Mesh(new THREE.RingGeometry(2.6, 3.2, 24).rotateX(-Math.PI / 2), mat);
         ring.position.set(st.x, st.y + 0.3, st.z);
         ring.renderOrder = 5;

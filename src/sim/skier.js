@@ -45,18 +45,39 @@ export function trailAppeal(skier, trail) {
   return w + 0.02;
 }
 
-/** How much a skier wants to take a lift, based on the best trail from its top and the line. */
-export function liftAppeal(world, skier, lift) {
-  if (lift.closed) return 0;
-  const options = world.liftTopOptions(lift.id);
-  if (!options.length) return 0;
+/** Best trail appeal from exit k of a lift (a mid-station, or the top). */
+function exitAppeal(world, skier, lift, k) {
   let best = 0;
-  for (const o of options) {
+  for (const o of world.exitOptions(lift, k)) {
     const t = world.trails.get(o.trailId);
     if (t && !t.closed) best = Math.max(best, trailAppeal(skier, t));
   }
-  const wait = world.waitMinutes(lift);
-  return best / (1 + wait / 25);
+  return best;
+}
+
+/**
+ * How much a skier wants to take a lift from station `from` (-1 = the bottom),
+ * based on the best trail from any station above, and the line.
+ */
+export function liftAppeal(world, skier, lift, from = -1) {
+  if (lift.closed) return 0;
+  const n = (lift.stops || []).length;
+  let best = 0;
+  for (let k = from + 1; k <= n; k++) best = Math.max(best, exitAppeal(world, skier, lift, k));
+  if (!best) return 0;
+  return best / (1 + world.waitMinutes(lift, from) / 25);
+}
+
+/** Where a rider gets off: a station above where they got on, weighted by its trails. */
+export function chooseExit(world, skier, lift, from = -1) {
+  const n = (lift.stops || []).length;
+  const options = [];
+  for (let k = from + 1; k <= n; k++) {
+    const w = exitAppeal(world, skier, lift, k);
+    // A slight pull toward riding higher: more vertical for the same wait.
+    if (w > 0) options.push({ value: k, weight: w * (1 + 0.15 * (k - from - 1)) });
+  }
+  return options.length ? world.rng.weighted(options) : n;
 }
 
 // ---------------------------------------------------------------- helpers
@@ -101,13 +122,22 @@ export function placeAtBase(world, skier) {
   skier.pose = 'walk';
 }
 
-function queueSpot(lift, index) {
+/** Where the index-th skier stands in line at station `stop` (-1 = the bottom). */
+function queueSpot(lift, index, stop = -1) {
   const back = 2.6 + Math.floor(index / 2) * 0.9;
   const side = index % 2 ? 0.5 : -0.5;
+  const at = stop >= 0 && lift.stops?.[stop] ? lift.stops[stop] : lift.bottom;
+  // Mid-station lines form beside the station, out of the way of the cable.
+  const offset = stop >= 0 ? 3.2 : 0;
   return {
-    x: lift.bottom.x - lift.dirX * back - lift.dirZ * side,
-    z: lift.bottom.z - lift.dirZ * back + lift.dirX * side,
+    x: at.x - lift.dirX * back - lift.dirZ * (side + offset),
+    z: at.z - lift.dirZ * back + lift.dirX * (side + offset),
   };
+}
+
+/** The line a skier is in (bottom or a mid-station). */
+export function liftQueue(lift, stop) {
+  return stop >= 0 && lift.stops?.[stop] ? lift.stops[stop].queue : lift.queue;
 }
 
 // ---------------------------------------------------------------- decisions
@@ -194,8 +224,8 @@ function startTrail(world, skier, trailId, s, fromRun = false) {
   if (skier.speed < 0.5) skier.speed = 1;
 }
 
-function chooseAtTop(world, skier, lift) {
-  const options = world.liftTopOptions(lift.id);
+function chooseAtTop(world, skier, lift, k = (lift.stops || []).length) {
+  const options = world.exitOptions(lift, k);
   if (!options.length) return startHike(world, skier, "There's no trail down from this lift!");
   const pick = world.rng.weighted(
     options
@@ -254,16 +284,19 @@ function finishRun(world, skier) {
   skier.runFalls = 0;
 }
 
-function joinLiftAtBottom(world, skier, lift) {
-  if (!world.liftsOpen || lift.closed || !world.liftTopOptions(lift.id).length) {
+/** Get in line for a lift at the bottom (stop -1) or at a mid-station. */
+function joinLift(world, skier, lift, stop = -1) {
+  if (stop >= (lift.stops || []).length) stop = -1;
+  if (!world.liftsOpen || lift.closed || !liftAppeal(world, skier, lift, stop)) {
     const why = lift.closed ? 'This lift is closed for work today.' : world.liftsOpen ? 'This lift goes nowhere.' : 'The lift is closed. Walking down.';
     return startHike(world, skier, why);
   }
   skier.state = 'queue';
   skier.liftId = lift.id;
+  skier.boardStop = stop;
   skier.waitMinutes = 0;
   skier.pose = 'stand';
-  lift.queue.push(skier.id);
+  liftQueue(lift, stop).push(skier.id);
 }
 
 function handleTrailEnd(world, skier, trail) {
@@ -277,7 +310,7 @@ function handleTrailEnd(world, skier, trail) {
     const lift = world.lifts.get(end.liftId);
     if (!lift) return startHike(world, skier, 'This trail is a dead end!');
     if (wantsToStop(world, skier)) return startHike(world, skier, 'Time to head down.');
-    return joinLiftAtBottom(world, skier, lift);
+    return joinLift(world, skier, lift, end.stop ?? -1);
   }
   if (end.kind === 'base') {
     finishRun(world, skier);
@@ -308,11 +341,12 @@ function handleExit(world, skier, trail, exit) {
   if (exit.kind === 'lift') {
     const lift = world.lifts.get(exit.liftId);
     if (!lift || !world.liftsOpen || lift.closed || wantsToStop(world, skier)) return false;
-    const go = liftAppeal(world, skier, lift) * 0.8;
+    const stop = exit.stop ?? -1;
+    const go = liftAppeal(world, skier, lift, stop) * 0.8;
     const stay = 0.6;
     if (go > 0 && world.rng.next() * (stay + go) < go) {
       finishRun(world, skier);
-      joinLiftAtBottom(world, skier, lift);
+      joinLift(world, skier, lift, stop);
       return true;
     }
   }
@@ -346,7 +380,7 @@ export function updateSkier(world, skier, dt, dMin) {
         break;
       }
       const spot = queueSpot(lift, lift.queue.length);
-      if (moveToward(world, skier, spot.x, spot.z, WALK_SPEED, dt)) joinLiftAtBottom(world, skier, lift);
+      if (moveToward(world, skier, spot.x, spot.z, WALK_SPEED, dt)) joinLift(world, skier, lift, -1);
       break;
     }
     case 'queue': {
@@ -362,8 +396,9 @@ export function updateSkier(world, skier, dt, dMin) {
       }
       skier.waitMinutes += dMin;
       if (skier.waitMinutes > 15) skier.mood -= dMin * 0.12;
-      const idx = lift.queue.indexOf(skier.id);
-      const spot = queueSpot(lift, Math.max(0, idx));
+      const stop = skier.boardStop ?? -1;
+      const idx = liftQueue(lift, stop).indexOf(skier.id);
+      const spot = queueSpot(lift, Math.max(0, idx), stop);
       moveToward(world, skier, spot.x, spot.z, WALK_SPEED, dt);
       skier.heading = Math.atan2(lift.dirX, lift.dirZ);
       skier.pose = 'stand';
@@ -382,11 +417,13 @@ export function updateSkier(world, skier, dt, dMin) {
       }
       if (skier.arrivedAtTop) {
         skier.arrivedAtTop = false;
-        skier.x = lift.top.x;
-        skier.z = lift.top.z;
-        skier.y = lift.top.y;
+        const k = skier.arriveStop ?? (lift.stops || []).length;
+        const at = world.exitPoint(lift, k);
+        skier.x = at.x;
+        skier.z = at.z;
+        skier.y = at.y;
         skier.speed = 0;
-        chooseAtTop(world, skier, lift);
+        chooseAtTop(world, skier, lift, k);
         break;
       }
       const c = world.chairPosition(lift, skier.chair);
@@ -551,7 +588,7 @@ export function describeSkier(world, skier) {
       return lift ? `Walking to ${lift.name}` : 'Walking';
     case 'queue': {
       if (!lift) return 'Waiting in line';
-      const pos = lift.queue.indexOf(skier.id) + 1;
+      const pos = liftQueue(lift, skier.boardStop ?? -1).indexOf(skier.id) + 1;
       return `In line for ${lift.name} (#${pos}, waited ${Math.round(skier.waitMinutes)} min)`;
     }
     case 'riding':

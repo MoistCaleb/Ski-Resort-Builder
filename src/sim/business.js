@@ -88,8 +88,9 @@ export function stars(world) {
 
 // ---------------------------------------------------------------- daily upkeep
 
+/** Each mid-station adds 30% to a lift's running costs. */
 export function liftUpkeep(lift) {
-  return LIFT_ECON[lift.type].upkeep;
+  return Math.round(LIFT_ECON[lift.type].upkeep * (1 + 0.3 * (lift.stops?.length || 0)));
 }
 
 export function trailGroomingCost(trail) {

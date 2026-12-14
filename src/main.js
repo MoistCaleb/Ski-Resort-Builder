@@ -11,8 +11,10 @@ import {
   LIFT_ECON,
   LODGE_TIERS,
   MILESTONES,
+  MAX_STOPS,
   REMOVE_REFUND,
   SUMMER_SPEND,
+  extensionCost,
   fairPrice,
   money,
   passDemand,
@@ -22,6 +24,7 @@ import {
   buyUpgrade,
   dailyCosts,
   groomingLock,
+  liftUpkeep,
   monthlyCosts,
   researchList,
   summerVisitors,
@@ -160,14 +163,14 @@ class Game {
 
   resume() {
     this.title.hide();
-    this.world.speed = this.speedBeforeTitle || 1;
+    this.world.speed = this.speedBeforeTitle ?? 0;
   }
 
   goToTitle() {
     this.saveGame({ quiet: true });
     this.hud.hideModal();
     this.clearSelection();
-    this.speedBeforeTitle = this.world.speed || 1;
+    this.speedBeforeTitle = this.world.speed;
     this.world.speed = 0;
     this.title.canResume = !this.world.gameOver;
     this.title.showTitle();
@@ -225,7 +228,8 @@ class Game {
   /** Show `world`: build its scene and reset the controller's state. */
   useWorld(world) {
     this.world = world;
-    this.world.speed = 1;
+    // Every resort starts paused: set prices and buy upgrades before the clock runs.
+    this.world.speed = 0;
     this.unsaved = false;
     this.resortTab = this.world.rules.money ? 'money' : 'research';
     if (!this.view) this.view = new SceneView(this.canvas, this.world.terrain.size);
@@ -313,7 +317,7 @@ class Game {
     this.overlays.clear();
     this.clearSelection();
     this.hud.setMode(mode);
-    this.contours?.setEmphasis(mode === 'lift' || mode === 'trail');
+    this.contours?.setEmphasis(mode === 'lift' || mode === 'trail' || mode === 'extend');
     this.updateHint();
   }
 
@@ -321,16 +325,28 @@ class Game {
     const w = this.world;
     let text = '';
     let action = null;
-    if (this.mode === 'explore' && w.inSummer) {
+    const paused = w.speed === 0 && w.phase === 'running' && !this.title?.open;
+    if (this.mode === 'explore' && paused && w.lifts.size > 0) {
+      text = w.rules.money
+        ? 'Paused. Set prices from the lift ticket up top, or tap anything to upgrade it. Time starts when you’re ready.'
+        : 'Paused. Look around and plan; time starts when you’re ready.';
+      action = { label: 'Start the clock', act: 'play' };
+    } else if (this.mode === 'explore' && w.inSummer) {
       const opening = openingMonthName(w.hemisphere);
       text = w.lifts.size === 0
         ? `Summer: no skiers until opening day in ${opening}. Tap Lift below to build your first chairlift.`
         : `Summer: build and upgrade at summer prices. Skiers arrive on opening day in ${opening}.`;
-      if (w.phase === 'running') action = { label: 'Skip to opening day', act: 'skip-summer' };
+      if (paused) action = { label: 'Start the clock', act: 'play' };
+      else if (w.phase === 'running') action = { label: 'Skip to opening day', act: 'skip-summer' };
     } else if (this.mode === 'explore') {
       text = w.lifts.size === 0
         ? 'Welcome! Tap Lift below to build your first chairlift.'
         : 'Tap a skier, trail or lift for details. Drag to move, pinch to zoom.';
+      if (paused) action = { label: 'Start the clock', act: 'play' };
+    } else if (this.mode === 'extend') {
+      const lift = w.lifts.get(this.extendId);
+      text = `Tap the dashed line above ${lift ? lift.name : 'the lift'}’s top or below its bottom for the new station. The old one becomes a mid-station.`;
+      action = { label: 'Cancel', act: 'extend-cancel' };
     } else if (this.mode === 'lift') {
       text = this.liftStart
         ? 'Now tap where the top station goes, higher up the mountain.'
@@ -366,6 +382,7 @@ class Game {
     if (this.mode === 'explore') return this.selectAt(sx, sy);
     if (this.mode === 'remove') return this.selectAt(sx, sy, true);
     if (this.mode === 'lift') return this.liftTap(sx, sy);
+    if (this.mode === 'extend') return this.extendTap(sx, sy);
     if (this.mode === 'trail') {
       const hit = this.groundAt(sx, sy);
       if (hit && this.world.lifts.size) this.hud.toast('Drag (don’t tap) to draw a trail downhill.');
@@ -618,6 +635,82 @@ class Game {
     if (this.world.trails.size === 0) this.setMode('trail');
   }
 
+  // ---------------------------------------------------------------- lift stops
+
+  /** Start placing another station on a lift. */
+  startExtend(liftId) {
+    const lift = this.world.lifts.get(liftId);
+    if (!lift) return;
+    this.setMode('extend');
+    this.extendId = liftId;
+    this.overlays.showExtendGuide(lift);
+    this.network.setHighlight({ kind: 'lift', id: liftId });
+    this.updateHint();
+  }
+
+  extendTap(sx, sy) {
+    if (this.pending) return;
+    const w = this.world;
+    const lift = w.lifts.get(this.extendId);
+    if (!lift) return this.setMode('explore');
+    const p = this.groundAt(sx, sy);
+    if (!p) return;
+    const ext = w.planExtension(lift.id, p);
+    if (!ext.ok) {
+      this.hud.toast(ext.error, 'error');
+      if (ext.code === 'max') this.setMode('explore');
+      return;
+    }
+    const g = ext.geometry;
+    this.overlays.showLift({ ok: true, lift: g }, g.bottom, g.top);
+    this.pending = { kind: 'extend', liftId: lift.id, p };
+    const stations = (lift.stops || []).length + 3;
+    const paid = w.rules.money;
+    this.hud.showCard(
+      `<h2>New ${ext.up ? 'top' : 'bottom'} station for ${esc(lift.name)}</h2>
+       <div class="sub">The old ${ext.up ? 'top' : 'bottom'} becomes a mid-station: skiers can get on and off there.</div>
+       <div class="stats">
+         <div class="stat"><b>+${m(ext.added)}</b><span>Longer</span></div>
+         <div class="stat"><b>${m(g.vertical)}</b><span>Vertical</span></div>
+         <div class="stat"><b>${stations}</b><span>Stations</span></div>
+       </div>
+       ${paid ? `<div class="row"><span>Cost${ext.winterPremium ? ' (winter price)' : ''}</span><b>${money(ext.cost)}</b></div>
+       <div class="row"><span>Upkeep</span><b>+${money(ext.upkeep)}/day</b></div>
+       <div class="sub">A new stop costs more than a separate lift of the same length, but guests keep one line and one ride.${ext.winterPremium ? ` Building in the snow adds ${Math.round((WINTER_BUILD_PREMIUM - 1) * 100)}%.` : ''}</div>` : ''}
+       ${!w.inSummer ? '<div class="warn">The lift closes for the rest of today while crews re-string the cable.</div>' : ''}
+       ${this.affordNote(ext.cost)}`,
+      [
+        { label: 'Cancel', kind: 'ghost', onClick: () => this.cancelExtend() },
+        { label: paid ? `Build ${money(ext.cost)}` : 'Build station', kind: 'primary', onClick: () => this.confirmExtend() },
+      ],
+      { closable: false },
+    );
+  }
+
+  /** Back to tapping the line (stay in extend mode). */
+  cancelExtend() {
+    this.pending = null;
+    this.hud.hideCard();
+    const lift = this.world.lifts.get(this.extendId);
+    if (lift) this.overlays.showExtendGuide(lift);
+    else this.setMode('explore');
+  }
+
+  confirmExtend() {
+    const pend = this.pending;
+    if (!pend || pend.kind !== 'extend') return;
+    const res = this.world.extendLift(pend.liftId, pend.p);
+    if (!res.ok) return this.hud.toast(res.error, 'error');
+    const lift = res.lift;
+    this.setMode('explore');
+    this.hud.toast(
+      `${lift.name} now has ${lift.stops.length + 2} stations.${this.world.liftTopOptions(lift.id).length ? '' : ' Draw a trail from its new top.'}`,
+      'good',
+      3600,
+    );
+    this.select({ kind: 'lift', id: lift.id });
+  }
+
   // ---------------------------------------------------------------- selection
 
   selectAt(sx, sy, removing = false) {
@@ -643,7 +736,7 @@ class Game {
       if (!best || d < best.d) best = { d, sel };
     };
     for (const lift of this.world.lifts.values()) {
-      for (const st of [lift.bottom, lift.top]) {
+      for (const st of [lift.bottom, ...(lift.stops || []), lift.top]) {
         const d = Math.hypot(p.x - st.x, p.z - st.z);
         if (d < 4) consider(d - 1, { kind: 'lift', id: lift.id });
       }
@@ -781,6 +874,7 @@ class Game {
       if (lock) html += `<div class="sub" style="margin:6px 0 0">Nightly grooming: ${esc(lock)}</div>`;
     }
     const target = sel.kind === 'lodge' ? { kind: 'lodge' } : { kind: sel.kind, id: sel.id };
+    if (sel.kind === 'lift') html += this.stopActionHtml(w.lifts.get(sel.id));
     const options = upgradeOptions(w, target);
     if (options.length) {
       html += `<div class="section-title">Upgrades</div>`;
@@ -796,6 +890,20 @@ class Game {
       html += `<div class="good-note">${ICONS.check}<span>Fully upgraded.</span></div>`;
     }
     return html;
+  }
+
+  /** "Add another stop" for a lift card. */
+  stopActionHtml(lift) {
+    if (!lift) return '';
+    const w = this.world;
+    const n = (lift.stops || []).length;
+    if (n >= MAX_STOPS) {
+      return `<div class="section-title">Stations</div><div class="good-note">${ICONS.check}<span>${n + 2} stations: as many as a lift can have.</span></div>`;
+    }
+    return `<div class="section-title">Stations</div>
+      <div class="upgrade"><div class="what"><b>Add another stop</b><small>Carry the lift higher or lower. The old end becomes a mid-station where skiers get on and off.
+      ${w.rules.money ? `From ${money(extensionCost(10, lift.type))}: more per metre than a new lift.` : ''}</small></div>
+      <button class="buy" data-act="extend">Place</button></div>`;
   }
 
   onAction(act, data, el) {
@@ -831,6 +939,14 @@ class Game {
       w.passPrice = Math.max(50, Math.min(1500, w.passPrice + Number(data.step)));
       return this.refreshResort();
     }
+    if (act === 'play') {
+      w.speed = 1;
+      this.hud.update(w);
+      this.updateHint();
+      return;
+    }
+    if (act === 'extend' && sel?.kind === 'lift') return this.startExtend(sel.id);
+    if (act === 'extend-cancel') return this.setMode('explore');
     if (act === 'skip-summer') {
       if (!w.inSummer || w.phase !== 'running') return;
       this.clearSelection();
@@ -842,7 +958,7 @@ class Game {
     if (act === 'menu-title') return this.goToTitle();
     if (act === 'menu-save') {
       this.hud.hideModal();
-      this.world.speed = this.menuResumeSpeed || 1;
+      this.world.speed = this.menuResumeSpeed ?? 0;
       return this.saveGame();
     }
     if (act === 'research') {
@@ -947,10 +1063,19 @@ class Game {
   liftCard(lift) {
     const w = this.world;
     const tops = w.liftTopOptions(lift.id);
+    const stops = lift.stops || [];
     const inValley = w.terrain.isBaseArea(lift.bottom.x, lift.bottom.z);
     const wait = w.waitMinutes(lift);
     const warnings = [];
-    if (!tops.length) warnings.push('No trails start at the top, so skiers won’t ride it. Draw one with the Trail tool.');
+    if (!w.liftHasRuns(lift)) warnings.push('No trails start at the top, so skiers won’t ride it. Draw one with the Trail tool.');
+    else if (stops.length && !tops.length) warnings.push('No trails start at the new top yet: riders get off at the mid-station. Draw one from the top.');
+    const midRows = stops
+      .map((st, k) => {
+        const n = w.liftStopOptions(lift.id, k).length;
+        const q = st.queue.length;
+        return `<div class="row"><span>Mid-station ${stops.length > 1 ? k + 1 : ''}</span><b>${n} trail${n === 1 ? '' : 's'}${q ? ` · ${q} in line` : ''}</b></div>`;
+      })
+      .join('');
     if (!inValley) warnings.push('The bottom station is outside the base area, so skiers can only reach it by a trail that ends there.');
     const spec = LIFT_TYPES[lift.type];
     return `<h2>${esc(lift.name)}</h2>
@@ -963,7 +1088,8 @@ class Game {
       <div class="row"><span>In line</span><b>${lift.queue.length} ${lift.queue.length ? `· ~${Math.round(wait)} min wait` : ''}</b></div>
       <div class="row"><span>Riding now</span><b>${w.ridersOnLift(lift.id)}</b></div>
       <div class="row"><span>Trails from the top</span><b>${tops.length}</b></div>
-      ${this.world.rules.money ? `<div class="row"><span>Upkeep</span><b>${money(LIFT_ECON[lift.type].upkeep)}/day</b></div>` : ''}
+      ${midRows}
+      ${this.world.rules.money ? `<div class="row"><span>Upkeep</span><b>${money(liftUpkeep(lift))}/day</b></div>` : ''}
       ${lift.pending ? `<div class="status">${this.world.inSummer ? `Becoming a ${esc(LIFT_TYPES[lift.pending].name)} by the end of the month.` : `Closed today for its upgrade. Reopens tomorrow as a ${esc(LIFT_TYPES[lift.pending].name)}.`}</div>` : ''}
       ${warnings.map((x) => `<div class="warn">${esc(x)}</div>`).join('')}`;
   }
@@ -996,6 +1122,7 @@ class Game {
        <p>Build a ski resort on a fresh mountain and keep your guests happy.</p>
        <ol>
          <li><span><b>Lift:</b> tap the valley, then tap up the mountain. Guests walk to lifts in the shaded base area.</span></li>
+         <li><span>Outgrown a lift? Tap it and choose <b>Add another stop</b> to carry it higher. The old top becomes a mid-station.</span></li>
          <li><span><b>Trail:</b> drag from the lift top back down to the valley. Lift your finger to move the camera, then carry on from the ring.</span></li>
          <li><span>The slope sets each trail’s color. Skiers pick runs that suit them and get better each visit.</span></li>
          <li><span>Tap a lift, trail, the lodge or a skier for details, to <b>upgrade</b> it, or to <b>rename</b> it with the pencil.</span></li>
@@ -1009,7 +1136,7 @@ class Game {
          <span><i class="sym black"></i>Under 31°</span>
          <span><i class="sym double"></i>Steeper</span>
        </div>`,
-      [{ label: 'Got it', kind: 'primary', onClick: () => { this.hud.hideModal(); if (!this.title.open) this.world.speed = wasRunning || 1; } }],
+      [{ label: 'Got it', kind: 'primary', onClick: () => { this.hud.hideModal(); if (!this.title.open) this.world.speed = wasRunning; } }],
     );
   }
 
@@ -1028,9 +1155,9 @@ class Game {
          <button class="btn" data-act="menu-help">How to play</button>
          <button class="btn" data-act="menu-title">Main menu</button>
        </div>`,
-      [{ label: 'Resume', kind: 'primary', onClick: () => { this.hud.hideModal(); this.world.speed = prevSpeed || 1; } }],
+      [{ label: 'Resume', kind: 'primary', onClick: () => { this.hud.hideModal(); this.world.speed = prevSpeed; } }],
     );
-    this.menuResumeSpeed = prevSpeed || 1;
+    this.menuResumeSpeed = prevSpeed;
   }
 
   /** Ask for a new name. target: {kind, id?}. */
@@ -1295,7 +1422,7 @@ class Game {
         kind: 'primary',
         onClick: () => {
           this.hud.hideModal();
-          this.world.speed = this.resortPrevSpeed || 1;
+          this.world.speed = this.resortPrevSpeed ?? 0;
           this.resortOpen = false;
         },
       },

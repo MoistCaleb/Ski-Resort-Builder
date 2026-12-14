@@ -123,6 +123,37 @@ export class Overlays {
     this.group.add(line);
   }
 
+  /** Adding a stop: the lift line carried on up and down, so you can see where to tap. */
+  showExtendGuide(lift) {
+    this.clear();
+    const terrain = this.world.terrain;
+    const pts = [];
+    for (let d = -90; d <= lift.length + 90; d += 1.5) {
+      const x = lift.bottom.x + lift.dirX * d;
+      const z = lift.bottom.z + lift.dirZ * d;
+      if (!terrain.inBounds(x, z, 2)) continue;
+      // Only the parts beyond the stations: that's where a new one can go.
+      if (d > -6 && d < lift.length + 6) {
+        if (pts.length) this._dash(pts.splice(0));
+        continue;
+      }
+      pts.push(new THREE.Vector3(x, terrain.heightAt(x, z) + 0.5, z));
+    }
+    if (pts.length) this._dash(pts);
+    for (const st of [lift.bottom, ...(lift.stops || []), lift.top]) this.group.add(this._ring(st.x, st.z, '#ffffff', 2.2));
+  }
+
+  _dash(pts) {
+    if (pts.length < 2) return;
+    const line = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.LineDashedMaterial({ color: '#ffffff', dashSize: 1.2, gapSize: 0.8, depthTest: false }),
+    );
+    line.computeLineDistances();
+    line.renderOrder = 21;
+    this.group.add(line);
+  }
+
   _ring(x, z, color, r) {
     const terrain = this.world.terrain;
     const ring = new THREE.Mesh(
@@ -148,10 +179,12 @@ export class Overlays {
       }
       if (mode === 'trail') {
         for (const lift of world.lifts.values()) {
-          const ring = new THREE.Mesh(new THREE.RingGeometry(2.4, 3, 28).rotateX(-Math.PI / 2), this.markerMat);
-          ring.position.set(lift.top.x, lift.top.y + 0.3, lift.top.z);
-          ring.renderOrder = 15;
-          this.markers.add(ring);
+          for (const st of [...(lift.stops || []), lift.top]) {
+            const ring = new THREE.Mesh(new THREE.RingGeometry(2.4, 3, 28).rotateX(-Math.PI / 2), this.markerMat);
+            ring.position.set(st.x, st.y + 0.3, st.z);
+            ring.renderOrder = 15;
+            this.markers.add(ring);
+          }
         }
       }
       this.markerRevision = world.revision;

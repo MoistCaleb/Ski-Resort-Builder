@@ -411,3 +411,68 @@ test('a summer save loads back in summer', () => {
   for (let k = 0; k < 2000 && back.phase === 'running'; k++) back.update(0.25);
   assert.equal(back.lastSummary.type, 'preseason');
 });
+
+// ---------------------------------------------------------------- lift stops
+
+import { extensionCost, liftBuildCost } from '../src/sim/economy.js';
+
+test('a lift can get another stop: the old top becomes a mid-station', () => {
+  const { w, lift, trail } = demoWorld();
+  w._enterSummer(0); // no skiers, normal prices
+  const oldTop = { ...lift.top };
+  const plan = w.planExtension(lift.id, { x: 36, z: 36 });
+  assert.ok(plan.ok, plan.error);
+  assert.ok(plan.cost > liftBuildCost(plan.added), 'an extra stop costs more than a new lift');
+  assert.equal(plan.cost, extensionCost(plan.added, 'double'));
+  const cash = w.cash;
+  assert.ok(w.extendLift(lift.id, { x: 36, z: 36 }).ok);
+  assert.equal(w.cash, cash - plan.cost);
+  assert.equal(lift.stops.length, 1);
+  assert.ok(Math.hypot(lift.stops[0].x - oldTop.x, lift.stops[0].z - oldTop.z) < 0.01);
+  assert.ok(lift.top.y > oldTop.y);
+  assert.equal(trail.start.stop, 0, 'the old trail now starts at the mid-station');
+  assert.equal(w.liftStopOptions(lift.id, 0)[0].trailId, trail.id);
+  assert.equal(w.liftTopOptions(lift.id).length, 0);
+  // Too close to the line's end, or below a flat valley bottom, is refused.
+  assert.equal(w.planExtension(lift.id, { x: lift.top.x + 1, z: lift.top.z + 1 }).code, 'near');
+});
+
+test('skiers ride to the top or get off at the mid-station, and board there', () => {
+  const { w, lift } = demoWorld();
+  assert.ok(w.extendLift(lift.id, { x: 36, z: 36 }).ok);
+  assert.ok(lift.closed, 'building in winter closes the lift for the day');
+  // A short run from the new top down to the mid-station.
+  const top = lift.top;
+  const mid = lift.stops[0];
+  const pts = [];
+  for (let k = 0; k <= 30; k++) {
+    const f = k / 30;
+    pts.push({ x: top.x + (mid.x - top.x) * f + Math.sin(f * 6) * 3, z: top.z + (mid.z - top.z) * f - Math.sin(f * 6) * 3 });
+  }
+  const upper = w.addTrail(pts);
+  assert.ok(upper.ok, upper.error);
+  assert.equal(upper.trail.start.kind, 'lift');
+  assert.equal(upper.trail.start.stop ?? null, null);
+  assert.equal(upper.trail.end.stop, 0);
+  runDay(w);
+  w.nextDay();
+  let toTop = 0;
+  let toMid = 0;
+  let boardedMid = 0;
+  for (let k = 0; k < 6000 && w.phase === 'running'; k++) {
+    w.update(0.25);
+    for (const s of w.skiers.values()) {
+      if (s.state !== 'riding' || s._counted) continue;
+      s._counted = true;
+      if (s.exitStop === 1) toTop++;
+      if (s.exitStop === 0) toMid++;
+      if (s.boardStop === 0) boardedMid++;
+    }
+    for (const s of w.skiers.values()) if (s.state !== 'riding') s._counted = false;
+  }
+  assert.ok(toTop > 0 && toMid > 0, `riders split between stations (${toTop} top, ${toMid} mid)`);
+  assert.ok(boardedMid > 0, 'skiers board at the mid-station');
+  const { saveToJson: save, loadWorld: load } = { saveToJson, loadWorld };
+  const back = load(save(w));
+  assert.equal(back.lifts.get(lift.id).stops.length, 1);
+});

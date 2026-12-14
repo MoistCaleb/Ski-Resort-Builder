@@ -25,7 +25,7 @@ A cozy, low-poly, isometric **tycoon game for mobile**. You're given a freshly g
 **Build → guests arrive → they ski, spend and rate you → you earn → you expand → bigger crowds create new problems → build again.**
 
 ### Time
-- Real-time, with **pause and 1× / 2× / 3× speed.**
+- Real-time, with **pause and 1× / 2× / 3× speed.** A game starts paused so you can set prices and upgrades first.
 - **Day cycle:** lifts open in the morning, peak midday, après in the afternoon, optional night skiing, then overnight grooming and snowmaking.
 - **Season cycle:**
   - **Summer / fall (building season):** no skiers. Clear trails, build lifts, expand the town, plan. Small summer income (hiking, mountain biking, events).
@@ -56,6 +56,7 @@ A cozy, low-poly, isometric **tycoon game for mobile**. You're given a freshly g
 ### Lifts
 - Placed with **two taps**: bottom station, then top station. The game checks the line is buildable and shows cost, capacity and ride time.
 - Lift types (progression): **rope tow → T-bar → fixed chair → high-speed chair → gondola.**
+- **Add another stop:** extend a lift up or down along its line; the old end becomes a mid-station where skiers can board or get off. Pricier than a separate lift of the same length, but it keeps one line and one ride. Up to two mid-stations.
 - Lifts need staff (operators) to run.
 
 ### Trails

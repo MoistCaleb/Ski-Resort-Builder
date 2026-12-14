@@ -38,7 +38,7 @@ export class SceneView {
     this.target = new THREE.Vector3(worldSize * 0.55, 14, worldSize * 0.55);
     this.zoom = 1;
     this.minZoom = 0.85;
-    this.maxZoom = 9;
+    this.maxZoom = 9 * (worldSize / 160);
 
     // Cool sky light from above, blue-grey bounce from below, so shade reads as cold snow.
     this.hemi = new THREE.HemisphereLight('#e2ebff', '#6a6fa8', 1.05);
@@ -46,17 +46,18 @@ export class SceneView {
     // Low sun from the right: slopes facing it glow, the others fall into blue shade.
     this.sun = new THREE.DirectionalLight('#fff2de', 2.9);
     const c = worldSize / 2;
+    const k = worldSize / 160;
     this.sun.target.position.set(c, 0, c);
-    this.sun.position.set(c + 130, 105, c + 10);
+    this.sun.position.set(c + 130 * k, 105 * k, c + 10 * k);
     this.sun.castShadow = true;
     const sc = this.sun.shadow.camera;
-    sc.left = -125;
-    sc.right = 125;
-    sc.top = 125;
-    sc.bottom = -125;
+    sc.left = -125 * k;
+    sc.right = 125 * k;
+    sc.top = 125 * k;
+    sc.bottom = -125 * k;
     sc.near = 10;
-    sc.far = 420;
-    this.sun.shadow.mapSize.set(2048, 2048);
+    sc.far = 420 * k;
+    this.sun.shadow.mapSize.set(2560, 2560);
     this.sun.shadow.bias = -0.0006;
     this.sun.shadow.normalBias = 0.25;
     this.sun.shadow.radius = 3;

@@ -9,6 +9,16 @@ import { createNoise2D, fbm } from './noise.js';
 
 export const METERS_PER_UNIT = 10;
 
+/** World units per side of the map. The mountain keeps the same depth; the rest is valley for the town. */
+export const MAP_SIZE = 208;
+/** Along-the-diagonal distance (in units of (x+z)/2) from the summit corner to the foot of the mountain. */
+const MOUNTAIN_DEPTH = 118.4;
+/** Where the summit ridge starts. */
+const RIDGE_START = 16;
+/** Depth of the base area band at the foot of the mountain, where lifts start and trails finish. */
+const BASE_BELOW_FOOT = 16;
+const BASE_ABOVE_FOOT = 24;
+
 const smoothstep = (a, b, x) => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
@@ -61,7 +71,7 @@ export class Terrain {
    * @param {number} [opts.resolution] grid cells per side
    * @param {number} [opts.size] world units per side
    */
-  constructor({ seed, type = 'classic', resolution = 96, size = 160, trees = true }) {
+  constructor({ seed, type = 'classic', resolution = 124, size = MAP_SIZE, trees = true }) {
     this.seed = seed;
     this.type = MAP_TYPES[type] ? type : 'classic';
     this.shape = MAP_TYPES[this.type];
@@ -69,7 +79,10 @@ export class Terrain {
     this.size = size;
     this.cell = size / resolution;
     this.maxHeight = this.shape.height;
-    this.valleyStart = 0.74; // along-diagonal fraction where the valley floor begins
+    this.valleyStart = MOUNTAIN_DEPTH / size; // along-diagonal fraction where the valley floor begins
+    this.ridgeStart = RIDGE_START / size;
+    this.baseFrom = this.valleyStart - BASE_BELOW_FOOT / size;
+    this.baseTo = this.valleyStart + BASE_ABOVE_FOOT / size;
     const n = resolution + 1;
     this.heights = new Float32Array(n * n);
     this._generate();
@@ -106,7 +119,7 @@ export class Terrain {
         const v = this.across(x, z);
 
         // Concave profile: steep near the top, gentle near the bottom.
-        const s = Math.min(1, Math.max(0, (u - 0.1) / (this.valleyStart - 0.1)));
+        const s = Math.min(1, Math.max(0, (u - this.ridgeStart) / (this.valleyStart - this.ridgeStart)));
         let profile = Math.pow(1 - s, S.steep);
 
         // Peaks along the ridge and lower shoulders at the edges.
@@ -126,8 +139,10 @@ export class Terrain {
         h += (0.25 + profile) * S.lump * fbm(noiseC, x * 0.035, z * 0.035, 4);
 
         // Flatten the valley floor so there is room for the base and town.
-        const valley = smoothstep(this.valleyStart - 0.06, this.valleyStart + 0.04, u);
-        const floor = 0.4 + 0.35 * fbm(noiseC, x * 0.02 + 40, z * 0.02, 2);
+        const valley = smoothstep(this.valleyStart - 9.6 / this.size, this.valleyStart + 6.4 / this.size, u);
+        // The far valley rises very gently toward the map edge, like a real valley floor.
+        const out = Math.max(0, u - this.valleyStart) * this.size;
+        const floor = 0.4 + 0.35 * fbm(noiseC, x * 0.02 + 40, z * 0.02, 2) + 0.012 * out;
         h = h * (1 - valley) + floor * valley;
 
         this.heights[j * n + i] = Math.max(0, h);
@@ -178,14 +193,21 @@ export class Terrain {
     return this.along(x, z) > this.valleyStart && this.heightAt(x, z) < 2;
   }
 
+  /** The open valley beyond the base area: room for the town. */
+  isTownLand(x, z) {
+    if (!this.inBounds(x, z, 2)) return false;
+    return this.along(x, z) > this.baseTo && this.slopeAt(x, z) < 10;
+  }
+
   /**
-   * The base area: the valley floor plus the gentle ground just above it.
+   * The base area: a band at the foot of the mountain, valley floor plus the gentle ground just above it.
    * Guests can walk anywhere in here, so lifts that start here are reachable on foot
    * and trails that end here bring skiers home.
    */
   isBaseArea(x, z) {
     if (!this.inBounds(x, z, 1)) return false;
-    return this.along(x, z) > this.valleyStart - 0.1 && this.heightAt(x, z) < 5 && this.slopeAt(x, z) < 16;
+    const u = this.along(x, z);
+    return u > this.baseFrom && u < this.baseTo && this.heightAt(x, z) < 5 && this.slopeAt(x, z) < 16;
   }
 
   /**
@@ -241,16 +263,23 @@ export class Terrain {
 
   _placeTrees() {
     const rng = new Rng(this.seed ^ 0x9e3779b9);
-    const noise = createNoise2D(rng.next);
+    const noise = createNoise2D(() => rng.next());
     const trees = [];
     const treeline = this.maxHeight * this.shape.treeline;
     const more = this.shape.trees - 1;
-    const attempts = 9000;
+    const attempts = Math.round(9000 * (this.size / 160) ** 2);
     for (let k = 0; k < attempts; k++) {
       const x = rng.range(1, this.size - 1);
       const z = rng.range(1, this.size - 1);
       const h = this.heightAt(x, z);
-      if (h < 1.6 || h > treeline) continue;
+      if (h > treeline) continue;
+      if (h < 1.6) {
+        // Out in the town valley: only a few windbreaks of pines toward the sides.
+        if (this.along(x, z) < this.baseTo + 0.03 || Math.abs(this.across(x, z)) < 0.22) continue;
+        if (noise(x * 0.06 + 20, z * 0.06) < 0.3 || rng.next() > 0.6) continue;
+        trees.push({ x, z, y: h, scale: rng.range(0.8, 1.2), cleared: false });
+        continue;
+      }
       if (this.slopeAt(x, z) > 40) continue;
       // Forests in clear patches with open meadows between, thinning toward the treeline.
       const patch = noise(x * 0.045, z * 0.045) + 0.35 * noise(x * 0.13 + 50, z * 0.13);
@@ -270,13 +299,12 @@ export class Terrain {
   }
 
   _placeBase() {
-    // Base area: the middle of the valley, a bit in from the corner.
-    const u = this.valleyStart + 0.1;
-    const x = this.size * u;
-    const z = this.size * u;
+    // Base area: right at the foot of the mountain, so the valley beyond stays open for the town.
+    const foot = this.valleyStart * this.size;
+    const at = (d) => ({ x: d, z: d, y: this.heightAt(d, d) });
     return {
-      lodge: { x: x - 4, z: z - 4, y: this.heightAt(x - 4, z - 4) },
-      parking: { x: x + 8, z: z + 8, y: this.heightAt(x + 8, z + 8) },
+      lodge: at(foot + 7),
+      parking: at(foot + 18),
     };
   }
 }

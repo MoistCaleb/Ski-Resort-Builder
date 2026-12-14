@@ -1415,6 +1415,64 @@ body.card-open .hint {
   font-size: 22px;
 }
 
+/* ---------- load game ---------- */
+
+.save-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+}
+
+.save-row {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+}
+
+#ui .save-open {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  padding: 10px 12px;
+  border: var(--edge);
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: var(--lift);
+}
+
+#ui .save-open:active {
+  transform: translateY(3px);
+  box-shadow: none;
+}
+
+.save-open b {
+  font: 700 22px/1.05 var(--sign);
+}
+
+.save-open span {
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.save-open small {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+#ui .save-delete {
+  height: auto;
+  align-self: stretch;
+  color: var(--muted);
+}
+
+#ui .save-delete.armed {
+  background: var(--red);
+  color: #fff;
+}
+
 /* ---------- small screens ---------- */
 
 @media (max-width: 560px) {

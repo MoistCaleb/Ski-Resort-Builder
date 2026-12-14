@@ -7,6 +7,8 @@ A cozy, low-poly isometric ski resort tycoon for mobile. See [DESIGN.md](DESIGN.
 What's in it so far (build steps 1 and 2 of the design):
 
 - **Title screen and new-resort setup:** name your resort, pick one of six map types (classic peak, big mountain, gentle hills, long ridge, twin peaks, steep alpine) with a live preview, choose a map number, and set the rules: tycoon or free play (no money), starting cash, what happens when you go broke, upgrades earned or all unlocked, guest numbers, skier skill mix, injuries and day length
+- **Save and load:** every resort autosaves at the end of each day (and when you leave for the main menu or the app goes to the background); save any time from the menu. The title screen has Continue and a Load game list with delete. Saves live in the browser's localStorage, and when the game runs as a claude.ai artifact also in the player's private artifact storage, so they follow you between devices
+- **Room for a town:** the map is 208 units across. The mountain keeps its size; the base area is a band at its foot, and the open valley beyond (with the access road) is kept free for the town in step 5
 - **Rename anything:** the resort, every lift, trail, the lodge and any skier (the pencil on each card)
 - `?seed=123&map=alps` in the URL skips the title screen and opens that mountain directly
 - **Lifts:** tap the bottom station, then the top
@@ -34,6 +36,6 @@ npm run build    # static build in dist/
 
 ## Code layout
 
-- `src/sim/` is the simulation: terrain, lifts, trails, skiers and the clock. `economy.js` holds every tunable price and unlock; `business.js` runs the money, upgrades, research, milestones and loan. Plain logic with no rendering code, so it can be carried over to Godot later.
+- `src/sim/` is the simulation: terrain, lifts, trails, skiers and the clock. `save.js` turns a world into JSON and back (the terrain is regenerated from the map number). `economy.js` holds every tunable price and unlock; `business.js` runs the money, upgrades, research, milestones and loan. Plain logic with no rendering code, so it can be carried over to Godot later.
 - `src/render/` is the Three.js view, which reads the simulation state each frame.
 - `src/input/` handles touch and mouse gestures, and `src/ui/` the on-screen interface.

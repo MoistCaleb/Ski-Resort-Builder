@@ -36,6 +36,9 @@ import { DAY_END, DAY_START, LIFTS_CLOSE, LIFTS_OPEN, MINUTES_PER_SECOND } from 
 
 export { DAY_END, DAY_START, LIFTS_CLOSE, LIFTS_OPEN, MINUTES_PER_SECOND };
 
+/** Guests remembered between days (renamed guests are always kept). */
+export const MAX_GUESTS = 2500;
+
 export class World {
   /**
    * @param {number|string} seed map number (text is hashed)
@@ -200,6 +203,7 @@ export class World {
     if (this.gameOver) return;
     this.day += 1;
     this.skiers.clear();
+    this._forgetOldGuests();
     startNewDay(this);
     for (const lift of this.lifts.values()) this._resetLiftRuntime(lift);
     this._recomputeNetwork();
@@ -242,11 +246,19 @@ export class World {
     if (deal < -0.25) skier.thoughts.push(`${money(this.ticketPrice)} for a lift ticket? Pricey.`);
     else if (deal > 0.2) skier.thoughts.push('What a bargain of a lift ticket!');
     guest.visits += 1;
+    guest.lastDay = this.day;
     if (guest.visits === 1) this.stats.newGuests += 1;
     else this.stats.returning += 1;
     this.stats.visitors += 1;
     placeAtBase(this, skier);
     this.skiers.set(skier.id, skier);
+  }
+
+  /** Keep the guest book from growing forever: forget the guests who haven't come back in longest. */
+  _forgetOldGuests(limit = MAX_GUESTS) {
+    if (this.guests.size <= limit) return;
+    const old = [...this.guests.values()].filter((g) => !g.named).sort((a, b) => (a.lastDay || 0) - (b.lastDay || 0));
+    for (const g of old.slice(0, this.guests.size - limit)) this.guests.delete(g.id);
   }
 
   _removeSkier(id) {
@@ -306,7 +318,7 @@ export class World {
     else if (target.kind === 'lodge') this.lodge.name = name;
     else if (target.kind === 'lift' && this.lifts.has(target.id)) this.lifts.get(target.id).name = name;
     else if (target.kind === 'trail' && this.trails.has(target.id)) this.trails.get(target.id).name = name;
-    else if (target.kind === 'skier' && this.guests.has(target.id)) this.guests.get(target.id).name = name;
+    else if (target.kind === 'skier' && this.guests.has(target.id)) Object.assign(this.guests.get(target.id), { name, named: true });
     else return null;
     return name;
   }

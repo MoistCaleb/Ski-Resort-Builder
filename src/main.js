@@ -3,6 +3,8 @@
 import * as THREE from 'three';
 import './ui/style.css';
 import { World } from './sim/world.js';
+import { loadWorld, saveToJson } from './sim/save.js';
+import { SaveStore, newSaveId } from './ui/saves.js';
 import { DIFFICULTIES, LIFT_TYPES, closestOnPath } from './sim/network.js';
 import {
   GROOMING,
@@ -102,10 +104,18 @@ class Game {
     });
     window.addEventListener('resize', () => this.view?.resize());
 
+    this.saves = new SaveStore();
     this.title = new TitleScreen(document.getElementById('ui'), {
       start: (setup) => this.startResort(setup),
       resume: () => this.resume(),
       help: () => this.showHelp(),
+      listSaves: () => this.saves.list(),
+      load: (id) => this.loadSave(id),
+      remove: (id) => this.saves.remove(id),
+    });
+    // Phones close tabs without warning: keep a copy on the device whenever the game is hidden.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && !this.title.open) this.saveGame({ quiet: true, cloud: false });
     });
 
     // ?seed=123 (optionally &map=alps) skips the title screen and opens a resort straight away.
@@ -113,6 +123,8 @@ class Game {
     const seed = params.get('seed');
     this.newWorld({ seed: seed || String(Math.floor(Math.random() * 1e6)), mapType: params.get('map') || 'classic' });
     if (!seed) {
+      // The mountain behind the title screen is scenery, never saved.
+      this.unsaved = true;
       this.world.speed = 0;
       this.title.showTitle();
     }
@@ -137,6 +149,7 @@ class Game {
   }
 
   goToTitle() {
+    this.saveGame({ quiet: true });
     this.hud.hideModal();
     this.clearSelection();
     this.speedBeforeTitle = this.world.speed || 1;
@@ -147,8 +160,58 @@ class Game {
 
   /** setup: {seed, mapType, resortName, rules} */
   newWorld(setup) {
-    this.world = new World(setup.seed, setup);
+    const world = new World(setup.seed, setup);
+    world.saveId = newSaveId();
+    this.useWorld(world);
+  }
+
+  /**
+   * Save the current resort to its slot.
+   * quiet: no toast unless it fails; cloud: false keeps it on this device only (fast).
+   */
+  async saveGame({ quiet = false, cloud = true } = {}) {
+    const w = this.world;
+    if (!w || w.gameOver || this.unsaved) return null;
+    let json;
+    try {
+      json = saveToJson(w);
+    } catch {
+      if (!quiet) this.hud.toast('Something went wrong saving this resort.');
+      return null;
+    }
+    const result = await this.saves.save(w.saveId, json, { cloud });
+    if (!result.device && !result.cloud) {
+      this.hud.toast(quiet ? 'Autosave failed: storage is full or unavailable.' : 'Couldn’t save: storage is full or unavailable.');
+    } else if (!quiet) {
+      this.hud.toast(result.cloud ? 'Saved. It’ll be here on any device you play on.' : 'Saved on this device.', 'good');
+    }
+    return result;
+  }
+
+  async loadSave(id) {
+    let world;
+    try {
+      const json = await this.saves.load(id);
+      if (!json) throw new Error('missing');
+      world = loadWorld(json);
+    } catch (e) {
+      this.hud.toast(e?.message === 'missing' ? 'That save couldn’t be found.' : 'That save couldn’t be loaded.');
+      return false;
+    }
+    world.saveId = id;
+    this.title.hide();
+    this.hud.hideModal();
+    this.useWorld(world);
+    this.hud.update(world);
+    this.hud.toast(`Welcome back to ${world.resortName}!`, 'good', 3200);
+    return true;
+  }
+
+  /** Show `world`: build its scene and reset the controller's state. */
+  useWorld(world) {
+    this.world = world;
     this.world.speed = 1;
+    this.unsaved = false;
     this.resortTab = this.world.rules.money ? 'money' : 'research';
     if (!this.view) this.view = new SceneView(this.canvas, this.world.terrain.size);
     const scene = this.view.scene;
@@ -177,9 +240,11 @@ class Game {
     const portrait = window.innerHeight > window.innerWidth;
     // Taller mountains start a little further out so the summit fits.
     const tall = Math.min(1, (70 / terrain.maxHeight) ** 0.8);
-    this.view.zoom = (portrait ? 1.45 : 1.1) * tall;
+    // Zoom is relative to the whole map, which is mostly valley now; frame the mountain the same way.
+    this.view.zoom = (portrait ? 1.45 : 1.1) * tall * (terrain.size / 160);
     // Frame the mountain with the base area in view above the tool bar.
-    this.view.target.set(terrain.size * 0.57, 12 * (terrain.maxHeight / 62), terrain.size * 0.57);
+    const focus = terrain.valleyStart * terrain.size * 0.8;
+    this.view.target.set(focus, 12 * (terrain.maxHeight / 62), focus);
     this.view.updateCamera();
     this.selection = null;
     this.follow = false;
@@ -711,6 +776,11 @@ class Game {
     if (act === 'menu-rename') return this.renameDialog({ kind: 'resort' }, w.resortName, () => this.openMenu());
     if (act === 'menu-help') return this.showHelp();
     if (act === 'menu-title') return this.goToTitle();
+    if (act === 'menu-save') {
+      this.hud.hideModal();
+      this.world.speed = this.menuResumeSpeed || 1;
+      return this.saveGame();
+    }
     if (act === 'research') {
       if (!this.confirmTap(el)) return;
       const res = startResearch(w, data.id);
@@ -866,6 +936,7 @@ class Game {
          <li><span>The slope sets each trail’s color. Skiers pick runs that suit them and get better each visit.</span></li>
          <li><span>Tap a lift, trail, the lodge or a skier for details, to <b>upgrade</b> it, or to <b>rename</b> it with the pencil.</span></li>
          <li><span>Tap the red <b>lift ticket</b> up top for money, research and goals.</span></li>
+         <li><span>Your resort <b>saves itself</b> every evening. Save any time from the menu; pick it up again from <b>Load game</b>.</span></li>
        </ol>
        <div class="legend">
          <span><i class="sym green"></i>Under 14°</span>
@@ -887,6 +958,7 @@ class Game {
       `<h2>${esc(w.resortName)}</h2>
        <div class="sub">${esc(type)} · map ${esc(w.seedText)} · ${r.money ? 'Tycoon' : 'Free play'}</div>
        <div class="menu-list">
+         <button class="btn" data-act="menu-save">Save game</button>
          <button class="btn" data-act="menu-rename">Rename resort</button>
          <button class="btn" data-act="menu-help">How to play</button>
          <button class="btn" data-act="menu-title">Main menu</button>
@@ -1116,6 +1188,9 @@ class Game {
 
     if (w.phase === 'summary' && !this.summaryShown) {
       this.summaryShown = true;
+      // Autosave every evening. A bankrupt resort's save goes with it.
+      if (w.gameOver) this.saves.remove(w.saveId);
+      else this.saveGame({ quiet: true });
       this.clearSelection();
       this.showSummary();
     }

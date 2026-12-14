@@ -1,0 +1,153 @@
+// Saving and loading a whole game as plain JSON. The terrain isn't stored: it is
+// regenerated from the map number and type, which always gives the same mountain.
+
+import { World } from './world.js';
+import { Rng } from './rng.js';
+
+export const SAVE_VERSION = 1;
+
+// Guests are the bulk of a save, so they are stored as rows in this column order.
+const GUEST_FIELDS = ['id', 'name', 'skill', 'preference', 'visits', 'lastMood', 'jacket', 'pants', 'hat', 'totalRuns', 'lastDay', 'named'];
+
+// Runtime-only trail fields that are rebuilt on load.
+const TRAIL_SKIP = new Set(['bounds', 'skiing', 'crowd']);
+
+/** Round floats so the JSON stays small. Three decimals is far finer than anything visible. */
+function round(value) {
+  if (typeof value !== 'number' || Number.isInteger(value)) return value;
+  return Math.round(value * 1000) / 1000;
+}
+
+function copy(obj, skip) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) if (!skip || !skip.has(k)) out[k] = v;
+  return out;
+}
+
+/** A plain object holding everything needed to rebuild `world`. */
+export function serializeWorld(world) {
+  return {
+    v: SAVE_VERSION,
+    id: world.saveId || null,
+    savedAt: Date.now(),
+    seed: world.seedText,
+    mapType: world.mapType,
+    rules: { ...world.rules },
+    resortName: world.resortName,
+    state: {
+      day: world.day,
+      minutes: world.minutes,
+      phase: world.phase,
+      nextId: world.nextId,
+      rng: world.rng.state,
+      cash: world.cash,
+      ticketPrice: world.ticketPrice,
+      reputation: world.reputation,
+      loan: world.loan,
+      loanUsed: world.loanUsed,
+      gameOver: world.gameOver,
+      research: { done: [...world.research.done], active: world.research.active },
+      milestones: [...world.milestones],
+      lodge: world.lodge,
+      totals: world.totals,
+      ledger: world.ledger,
+      stats: world.stats,
+      lastSummary: world.lastSummary || null,
+      events: world.events,
+      eventSeq: world.eventSeq || 0,
+      arrivals: world.arrivals,
+    },
+    lifts: [...world.lifts.values()],
+    trails: [...world.trails.values()].map((t) => copy(t, TRAIL_SKIP)),
+    guests: [...world.guests.values()].map((g) => GUEST_FIELDS.map((f) => g[f] ?? null)),
+    skiers: [...world.skiers.values()].map((s) => ({ ...s, guest: s.guest.id })),
+  };
+}
+
+/** The save as a compact JSON string. */
+export function saveToJson(world) {
+  return JSON.stringify(serializeWorld(world), (key, value) => round(value));
+}
+
+/** Short facts about a save for a load list, without rebuilding the world. */
+export function saveSummary(data) {
+  return {
+    resortName: data.resortName,
+    day: data.state.day,
+    cash: data.state.cash,
+    money: data.rules.money,
+    mapType: data.mapType,
+    seed: data.seed,
+    lifts: data.lifts.length,
+    trails: data.trails.length,
+    stars: data.state.reputation,
+    savedAt: data.savedAt,
+    gameOver: data.state.gameOver,
+  };
+}
+
+/** Rebuild a World from `data` (an object from serializeWorld, or its JSON). Throws if it can't. */
+export function loadWorld(data) {
+  if (typeof data === 'string') data = JSON.parse(data);
+  if (!data || typeof data !== 'object' || !data.state) throw new Error('This is not a saved game.');
+  if (data.v > SAVE_VERSION) throw new Error('This save is from a newer version of the game.');
+
+  const world = new World(data.seed, { mapType: data.mapType, rules: data.rules, resortName: data.resortName });
+  const s = data.state;
+
+  world.lifts = new Map(data.lifts.map((l) => [l.id, { ...l }]));
+  world.trails = new Map(data.trails.map((t) => [t.id, { ...t, skiing: 0, crowd: 0 }]));
+  world.guests = new Map();
+  for (const row of data.guests) {
+    const g = {};
+    GUEST_FIELDS.forEach((f, i) => {
+      if (row[i] !== null && row[i] !== undefined) g[f] = row[i];
+    });
+    if (g.lastMood === undefined) g.lastMood = null;
+    world.guests.set(g.id, g);
+  }
+
+  // Rebuild trees and lookup tables before the clock and arrivals come back,
+  // so the rebuild doesn't invite extra guests.
+  world.arrivals = null;
+  world._restoreTrees();
+  world._recomputeNetwork();
+
+  world.day = s.day;
+  world.minutes = s.minutes;
+  world.phase = s.phase === 'summary' && s.lastSummary ? 'summary' : 'running';
+  world.nextId = s.nextId;
+  world.rng = new Rng(0);
+  world.rng.state = s.rng >>> 0;
+  world.cash = s.cash;
+  world.ticketPrice = s.ticketPrice;
+  world.reputation = s.reputation;
+  world.loan = s.loan;
+  world.loanUsed = s.loanUsed;
+  world.gameOver = s.gameOver;
+  world.research = { done: new Set(s.research.done), active: s.research.active };
+  world.milestones = new Set(s.milestones);
+  world.lodge = { ...world.lodge, ...s.lodge };
+  world.totals = { ...world.totals, ...s.totals };
+  world.ledger = { ...world.ledger, ...s.ledger };
+  world.stats = { ...world.stats, ...s.stats };
+  world.lastSummary = s.lastSummary || undefined;
+  world.events = s.events || [];
+  world.eventSeq = s.eventSeq || 0;
+  world.arrivals = (s.arrivals || []).filter((a) => world.guests.has(a.guestId));
+
+  world.skiers = new Map();
+  for (const raw of data.skiers) {
+    const guest = world.guests.get(raw.guest);
+    if (!guest) continue;
+    world.skiers.set(raw.id, { ...raw, guest });
+  }
+  // A lift's chairs and line must only name skiers that still exist.
+  for (const lift of world.lifts.values()) {
+    lift.queue = (lift.queue || []).filter((id) => world.skiers.has(id));
+    lift.chairs = (lift.chairs || []).map((c) => c.filter((id) => world.skiers.has(id)));
+  }
+  world.saveId = data.id || null;
+  world.revision += 1;
+  return world;
+}

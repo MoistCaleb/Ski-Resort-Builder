@@ -258,3 +258,51 @@ test('anything can be renamed', () => {
   w.rename({ kind: 'skier', id: guest.id }, 'Big Steve');
   assert.equal(guest.name, 'Big Steve');
 });
+
+// ---------------------------------------------------------------- save / load
+
+import { saveToJson, loadWorld, saveSummary } from '../src/sim/save.js';
+
+test('a saved game loads back to the same resort, mid-day', () => {
+  const { w } = demoWorld();
+  for (let k = 0; k < 900; k++) w.update(0.25);
+  w.rename({ kind: 'resort' }, 'Mount Test');
+  const json = saveToJson(w);
+  const back = loadWorld(json);
+  assert.equal(back.resortName, 'Mount Test');
+  assert.equal(back.day, w.day);
+  assert.ok(Math.abs(back.minutes - w.minutes) < 0.01);
+  assert.equal(back.lifts.size, w.lifts.size);
+  assert.equal(back.trails.size, w.trails.size);
+  assert.equal(back.skiers.size, w.skiers.size);
+  assert.equal(back.guests.size, w.guests.size);
+  assert.ok(Math.abs(back.cash - w.cash) < 0.01);
+  assert.equal(back.rng.state, w.rng.state);
+  for (const s of back.skiers.values()) assert.equal(s.guest, back.guests.get(s.id));
+  // Same trees cleared.
+  const cleared = (x) => x.terrain.trees.filter((t) => t.cleared).length;
+  assert.equal(cleared(back), cleared(w));
+  // It keeps running and finishes the day.
+  for (let k = 0; k < 4000 && back.phase === 'running'; k++) back.update(0.25);
+  assert.equal(back.phase, 'summary');
+  back.nextDay();
+  assert.equal(back.day, w.day + 1);
+  const sum = saveSummary(JSON.parse(json));
+  assert.equal(sum.resortName, 'Mount Test');
+  assert.equal(sum.lifts, 1);
+});
+
+test('loading rejects things that are not saves', () => {
+  assert.throws(() => loadWorld('{"hello":1}'));
+  assert.throws(() => loadWorld('not json'));
+});
+
+test('the guest book forgets the oldest guests but keeps renamed ones', () => {
+  const { w } = demoWorld();
+  for (let k = 0; k < 30; k++) w.guests.set(1000 + k, { id: 1000 + k, name: 'G', lastDay: k, lastMood: 50, visits: 1 });
+  w.rename({ kind: 'skier', id: 1000 }, 'Keeper');
+  w._forgetOldGuests(5);
+  assert.equal(w.guests.size, 5);
+  assert.ok(w.guests.has(1000), 'renamed guest kept');
+  assert.ok(w.guests.has(1029) && !w.guests.has(1001), 'most recent kept');
+});

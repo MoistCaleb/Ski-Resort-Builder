@@ -1,0 +1,176 @@
+// Low-poly terrain mesh with a diorama "slice of earth" underneath, plus trees.
+
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+const SNOW = new THREE.Color('#f4f7fc');
+const SNOW_SHADE = new THREE.Color('#dfe7f3');
+const ROCK = new THREE.Color('#7b7884');
+const ROCK_DARK = new THREE.Color('#5d5a66');
+const VALLEY = new THREE.Color('#f1f2f5');
+
+export function buildTerrainMesh(terrain) {
+  const res = terrain.resolution;
+  const c = terrain.cell;
+  const positions = new Float32Array(res * res * 6 * 3);
+  const colors = new Float32Array(res * res * 6 * 3);
+  const h = (i, j) => terrain._rawHeight(i, j);
+  const col = new THREE.Color();
+  let p = 0;
+
+  const pushTri = (verts) => {
+    // Color the whole triangle by its steepness and height.
+    const [a, b, d] = verts;
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    const slope = (Math.acos(Math.min(1, Math.abs(ny) / len)) * 180) / Math.PI;
+    const cx = (a[0] + b[0] + d[0]) / 3;
+    const cz = (a[2] + b[2] + d[2]) / 3;
+    const cy = (a[1] + b[1] + d[1]) / 3;
+    const jitter = (Math.sin(cx * 12.9898 + cz * 78.233) * 43758.5453) % 1;
+    if (slope > 42) {
+      col.copy(ROCK).lerp(ROCK_DARK, Math.abs(jitter));
+    } else if (slope > 36) {
+      col.copy(SNOW_SHADE).lerp(ROCK, (slope - 36) / 5 * 0.7);
+    } else if (terrain.isValley(cx, cz)) {
+      col.copy(VALLEY).offsetHSL(0, 0, jitter * 0.015);
+    } else {
+      col.copy(SNOW).lerp(SNOW_SHADE, Math.min(1, slope / 45 + Math.abs(jitter) * 0.25));
+      if (cy > terrain.maxHeight * 0.8) col.offsetHSL(0, 0, 0.01);
+    }
+    for (const v of verts) {
+      positions[p] = v[0];
+      positions[p + 1] = v[1];
+      positions[p + 2] = v[2];
+      colors[p] = col.r;
+      colors[p + 1] = col.g;
+      colors[p + 2] = col.b;
+      p += 3;
+    }
+  };
+
+  for (let j = 0; j < res; j++) {
+    for (let i = 0; i < res; i++) {
+      const v00 = [i * c, h(i, j), j * c];
+      const v10 = [(i + 1) * c, h(i + 1, j), j * c];
+      const v01 = [i * c, h(i, j + 1), (j + 1) * c];
+      const v11 = [(i + 1) * c, h(i + 1, j + 1), (j + 1) * c];
+      pushTri([v00, v11, v10]);
+      pushTri([v00, v01, v11]);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  const mesh = new THREE.Mesh(geo, mat);
+
+  const group = new THREE.Group();
+  group.add(mesh);
+  group.add(buildSkirt(terrain));
+  return group;
+}
+
+/** Earth walls around the edge so the map reads like a little diorama. */
+function buildSkirt(terrain) {
+  const res = terrain.resolution;
+  const c = terrain.cell;
+  const bottom = -7;
+  const positions = [];
+  const colors = [];
+  const top = new THREE.Color('#8c6b55');
+  const low = new THREE.Color('#5a4438');
+  const snowLip = new THREE.Color('#e9eef6');
+  const edges = [
+    (k) => [k * c, terrain._rawHeight(k, res), res * c], // near-left edge (z = max)
+    (k) => [res * c, terrain._rawHeight(res, k), k * c], // near-right edge (x = max)
+    (k) => [k * c, terrain._rawHeight(k, 0), 0],
+    (k) => [0, terrain._rawHeight(0, k), k * c],
+  ];
+  const quad = (a, b) => {
+    const lipA = [a[0], a[1] - 0.6, a[2]];
+    const lipB = [b[0], b[1] - 0.6, b[2]];
+    const botA = [a[0], bottom, a[2]];
+    const botB = [b[0], bottom, b[2]];
+    const tris = [
+      [a, lipA, b, snowLip], [b, lipA, lipB, snowLip],
+      [lipA, botA, lipB, top], [lipB, botA, botB, low],
+    ];
+    for (const [p1, p2, p3, color] of tris) {
+      for (const v of [p1, p2, p3]) {
+        positions.push(...v);
+        colors.push(color.r, color.g, color.b);
+      }
+    }
+  };
+  edges.forEach((edge) => {
+    for (let k = 0; k < res; k++) quad(edge(k), edge(k + 1));
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide }));
+}
+
+function colored(geo, color) {
+  const g = geo.toNonIndexed();
+  const c = new THREE.Color(color);
+  const n = g.attributes.position.count;
+  const arr = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) arr.set([c.r, c.g, c.b], i * 3);
+  g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return g;
+}
+
+export class TreesView {
+  constructor(terrain) {
+    this.terrain = terrain;
+    const lower = new THREE.ConeGeometry(1.0, 1.6, 6).translate(0, 1.3, 0);
+    const upper = new THREE.ConeGeometry(0.72, 1.3, 6).translate(0, 2.2, 0);
+    const cap = new THREE.ConeGeometry(0.38, 0.6, 6).translate(0, 2.75, 0);
+    const trunk = new THREE.CylinderGeometry(0.14, 0.18, 0.7, 5).translate(0, 0.35, 0);
+    const geo = mergeGeometries([
+      colored(lower, '#3d7a58'),
+      colored(upper, '#4c8c66'),
+      colored(cap, '#eef3f8'),
+      colored(trunk, '#6b4a36'),
+    ]);
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    this.mesh = new THREE.InstancedMesh(geo, mat, terrain.trees.length);
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    const color = new THREE.Color();
+    terrain.trees.forEach((tree, i) => {
+      const shade = 0.85 + ((i * 7919) % 100) / 100 * 0.2;
+      this.mesh.setColorAt(i, color.setRGB(shade, shade, shade));
+    });
+    this.revision = -1;
+    this.update(true);
+  }
+
+  update(force = false) {
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const s = new THREE.Vector3();
+    const pos = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+    this.terrain.trees.forEach((tree, i) => {
+      const sc = tree.cleared ? 0 : tree.scale;
+      q.setFromAxisAngle(up, (i * 2.399) % (Math.PI * 2));
+      s.set(sc, sc * (0.9 + ((i * 31) % 10) / 40), sc);
+      pos.set(tree.x, tree.y - 0.1, tree.z);
+      m.compose(pos, q, s);
+      this.mesh.setMatrixAt(i, m);
+    });
+    this.mesh.instanceMatrix.needsUpdate = true;
+    if (force && this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+  }
+}
+
+export { colored };

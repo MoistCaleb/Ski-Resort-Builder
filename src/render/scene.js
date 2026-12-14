@@ -1,0 +1,148 @@
+// Renderer, fixed isometric camera, lights and the sky's color through the day.
+
+import * as THREE from 'three';
+
+const AZIMUTH = Math.PI / 4; // camera looks from the valley corner up at the mountain
+const ELEVATION = (34 * Math.PI) / 180;
+export const CAMERA_DIR = new THREE.Vector3(
+  Math.sin(AZIMUTH) * Math.cos(ELEVATION),
+  Math.sin(ELEVATION),
+  Math.cos(AZIMUTH) * Math.cos(ELEVATION),
+).normalize();
+
+// Sky colors through the day: [minutes, top color, sun color, sun intensity, ambient intensity]
+const SKY = [
+  [6.5 * 60, '#2b3a67', '#ffb38a', 0.8, 1.0],
+  [8 * 60, '#e9d6cf', '#ffe2c4', 2.2, 1.9],
+  [9.5 * 60, '#a9d3f0', '#fff6e8', 2.6, 2.1],
+  [14.5 * 60, '#9fcdf0', '#fff3df', 2.6, 2.1],
+  [16 * 60, '#f1c3a1', '#ffcf9c', 2.1, 1.8],
+  [17 * 60, '#c98fa6', '#ffa883', 1.4, 1.4],
+  [18.5 * 60, '#2f3763', '#9da0dd', 0.6, 0.9],
+];
+
+export class SceneView {
+  constructor(canvas, worldSize) {
+    this.worldSize = worldSize;
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#a9d3f0');
+
+    this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 2000);
+    this.target = new THREE.Vector3(worldSize * 0.55, 14, worldSize * 0.55);
+    this.zoom = 1;
+    this.minZoom = 0.85;
+    this.maxZoom = 9;
+
+    this.hemi = new THREE.HemisphereLight('#eef4ff', '#8e9ab8', 2.1);
+    this.scene.add(this.hemi);
+    this.sun = new THREE.DirectionalLight('#fff4e0', 2.6);
+    // Sun from the front-left so the face is lit and gullies are shaded.
+    this.sun.position.set(worldSize * 0.95, 120, worldSize * 0.35);
+    this.sun.target.position.set(worldSize * 0.4, 0, worldSize * 0.4);
+    this.scene.add(this.sun, this.sun.target);
+
+    this.raycaster = new THREE.Raycaster();
+    this._skyColor = new THREE.Color();
+    this._tmpA = new THREE.Color();
+    this._tmpB = new THREE.Color();
+    this.resize();
+  }
+
+  resize() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.renderer.setSize(w, h, false);
+    this.aspect = w / h;
+    this.updateCamera();
+  }
+
+  /** Shift the view so the camera target sits higher on screen (e.g. above an open card). */
+  setLift(fraction) {
+    this.liftFraction = fraction;
+    this.updateCamera();
+  }
+
+  /** Half-height of the view in world units at zoom 1, fitting the whole map. */
+  _baseHalfHeight() {
+    const span = this.worldSize * Math.SQRT2; // map width across the screen
+    return Math.max(span * 0.36, (span * 0.52) / this.aspect);
+  }
+
+  updateCamera() {
+    const halfH = this._baseHalfHeight() / this.zoom;
+    const halfW = halfH * this.aspect;
+    const cam = this.camera;
+    const shift = halfH * (this.liftFraction || 0);
+    cam.left = -halfW;
+    cam.right = halfW;
+    cam.top = halfH - shift;
+    cam.bottom = -halfH - shift;
+    cam.position.copy(this.target).addScaledVector(CAMERA_DIR, 600);
+    cam.lookAt(this.target);
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+  }
+
+  /** World units per screen pixel at the current zoom. */
+  unitsPerPixel() {
+    return (this.camera.top - this.camera.bottom) / window.innerHeight;
+  }
+
+  setZoom(z, anchorScreen) {
+    const before = anchorScreen ? this.screenToPlane(anchorScreen.x, anchorScreen.y, this.target.y) : null;
+    this.zoom = Math.min(this.maxZoom, Math.max(this.minZoom, z));
+    this.updateCamera();
+    if (before) {
+      const after = this.screenToPlane(anchorScreen.x, anchorScreen.y, this.target.y);
+      this.pan(before.x - after.x, before.z - after.z);
+    }
+  }
+
+  pan(dx, dz) {
+    const s = this.worldSize;
+    this.target.x = Math.min(s, Math.max(0, this.target.x + dx));
+    this.target.z = Math.min(s, Math.max(0, this.target.z + dz));
+    this.updateCamera();
+  }
+
+  /** A picking ray from a screen point. */
+  ray(sx, sy) {
+    const ndc = new THREE.Vector2((sx / window.innerWidth) * 2 - 1, -(sy / window.innerHeight) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    return this.raycaster.ray;
+  }
+
+  /** Where a screen point hits the horizontal plane y = h. */
+  screenToPlane(sx, sy, h) {
+    const r = this.ray(sx, sy);
+    const t = (h - r.origin.y) / r.direction.y;
+    return { x: r.origin.x + r.direction.x * t, z: r.origin.z + r.direction.z * t };
+  }
+
+  worldToScreen(x, y, z) {
+    const v = new THREE.Vector3(x, y, z).project(this.camera);
+    return { x: ((v.x + 1) / 2) * window.innerWidth, y: ((1 - v.y) / 2) * window.innerHeight };
+  }
+
+  /** Update the sky and lights for the time of day. */
+  setTimeOfDay(minutes) {
+    let i = 0;
+    while (i < SKY.length - 2 && minutes > SKY[i + 1][0]) i++;
+    const a = SKY[i];
+    const b = SKY[i + 1];
+    const t = Math.min(1, Math.max(0, (minutes - a[0]) / (b[0] - a[0])));
+    this.scene.background.copy(this._tmpA.set(a[1]).lerp(this._tmpB.set(b[1]), t));
+    this.sun.color.copy(this._tmpA.set(a[2]).lerp(this._tmpB.set(b[2]), t));
+    this.sun.intensity = a[3] + (b[3] - a[3]) * t;
+    this.hemi.intensity = a[4] + (b[4] - a[4]) * t;
+    this.dusk = Math.min(1, Math.max(0, (minutes - 15.8 * 60) / 90));
+  }
+
+  render() {
+    this.renderer.render(this.scene, this.camera);
+  }
+}

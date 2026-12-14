@@ -1,0 +1,120 @@
+// Build-mode feedback: the trail being drawn, the lift being placed, and snap markers.
+
+import * as THREE from 'three';
+import { LIFT_TYPES, buildPath, localSlopes, resample, cablePoint } from '../sim/network.js';
+import { ribbonGeometry, slopeColor } from './networkView.js';
+
+export class Overlays {
+  constructor(world, scene) {
+    this.world = world;
+    this.group = new THREE.Group();
+    this.group.renderOrder = 20;
+    scene.add(this.group);
+    this.markers = new THREE.Group();
+    scene.add(this.markers);
+    this.ribbonMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95, depthTest: false });
+    this.markerMat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.9, depthTest: false });
+    this.markerRevision = -1;
+    this.markerMode = null;
+  }
+
+  clear() {
+    for (const c of [...this.group.children]) {
+      this.group.remove(c);
+      c.geometry?.dispose();
+    }
+  }
+
+  /** Live preview of a trail while the finger is down (or waiting for confirm). */
+  showTrail(points, invalid = false) {
+    this.clear();
+    if (points.length < 2) return;
+    const terrain = this.world.terrain;
+    const path = buildPath(terrain, resample(points, 1));
+    if (path.length < 2) return;
+    const slopes = localSlopes(path);
+    const red = new THREE.Color('#e5484d');
+    const colors = slopes.map((s) => (invalid ? red : slopeColor(s).clone()));
+    // Stronger colors than the built trail so it reads as "in progress".
+    for (const c of colors) if (!invalid) c.offsetHSL(0, 0.15, -0.12);
+    const mesh = new THREE.Mesh(ribbonGeometry(terrain, path, 2.2, 0.35, colors), this.ribbonMat);
+    mesh.renderOrder = 20;
+    this.group.add(mesh);
+  }
+
+  /** First tap of a lift: a ring where the station will go. */
+  showLiftStart(p) {
+    this.clear();
+    this.group.add(this._ring(p.x, p.z, '#ffffff', 2.2));
+  }
+
+  /** Full lift preview between two points. */
+  showLift(plan, a, b) {
+    this.clear();
+    const ok = plan.ok;
+    const color = ok ? '#ffffff' : '#e5484d';
+    this.group.add(this._ring(a.x, a.z, color, 2.2), this._ring(b.x, b.z, color, 2.2));
+    const terrain = this.world.terrain;
+    let pts;
+    if (ok) {
+      const lift = plan.lift;
+      pts = [];
+      for (let k = 0; k <= 40; k++) {
+        const c = cablePoint(lift, k / 40);
+        pts.push(new THREE.Vector3(c.x, c.y, c.z));
+      }
+      const towerMat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.7, depthTest: false });
+      for (const t of lift.towers) {
+        const m = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, t.height, 5), towerMat);
+        m.position.set(t.x, t.ground + t.height / 2, t.z);
+        m.renderOrder = 20;
+        this.group.add(m);
+      }
+    } else {
+      pts = [a, b].map((p) => new THREE.Vector3(p.x, terrain.heightAt(p.x, p.z) + 3, p.z));
+    }
+    const line = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.LineDashedMaterial({ color, dashSize: 1.2, gapSize: 0.8, depthTest: false }),
+    );
+    line.computeLineDistances();
+    line.renderOrder = 21;
+    this.group.add(line);
+  }
+
+  _ring(x, z, color, r) {
+    const terrain = this.world.terrain;
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(r * 0.75, r, 28).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, depthTest: false }),
+    );
+    ring.position.set(x, terrain.heightAt(x, z) + 0.3, z);
+    ring.renderOrder = 22;
+    return ring;
+  }
+
+  /** In trail mode, pulse markers at lift tops so players know where trails can start. */
+  updateMarkers(mode) {
+    const world = this.world;
+    if (this.markerRevision !== world.revision || this.markerMode !== mode) {
+      for (const c of [...this.markers.children]) {
+        this.markers.remove(c);
+        c.geometry?.dispose();
+      }
+      if (mode === 'trail') {
+        for (const lift of world.lifts.values()) {
+          const ring = new THREE.Mesh(new THREE.RingGeometry(2.4, 3, 28).rotateX(-Math.PI / 2), this.markerMat);
+          ring.position.set(lift.top.x, lift.top.y + 0.3, lift.top.z);
+          ring.renderOrder = 15;
+          this.markers.add(ring);
+        }
+      }
+      this.markerRevision = world.revision;
+      this.markerMode = mode;
+    }
+    const pulse = 1 + Math.sin(performance.now() / 260) * 0.12;
+    for (const m of this.markers.children) m.scale.setScalar(pulse);
+  }
+}
+
+export const LIFT_SPEC = LIFT_TYPES.double;

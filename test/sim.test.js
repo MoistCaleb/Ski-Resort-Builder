@@ -1,0 +1,98 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { World } from '../src/sim/world.js';
+import { Terrain } from '../src/sim/terrain.js';
+import { buildPath, difficultyForSlope, rateTrail, resample } from '../src/sim/network.js';
+
+/** A small resort on seed 1: one lift from the valley and one trail back down. */
+function demoWorld() {
+  const w = new World(1);
+  const lift = w.addLift({ x: 128, z: 128 }, { x: 60, z: 60 });
+  assert.ok(lift.ok, lift.error);
+  const pts = [];
+  for (let k = 0; k <= 60; k++) {
+    const f = k / 60;
+    pts.push({ x: 60 + 72 * f + Math.sin(f * 9) * 6, z: 60 + 74 * f - Math.sin(f * 9) * 6 });
+  }
+  const trail = w.addTrail(pts);
+  assert.ok(trail.ok, trail.error);
+  return { w, lift: lift.lift, trail: trail.trail };
+}
+
+test('same seed makes the same mountain', () => {
+  const a = new Terrain({ seed: 99 });
+  const b = new Terrain({ seed: 99 });
+  assert.equal(a.heightAt(50.5, 70.25), b.heightAt(50.5, 70.25));
+  assert.equal(a.trees.length, b.trees.length);
+});
+
+test('summit is high and the valley is flat', () => {
+  const t = new Terrain({ seed: 5 });
+  assert.ok(t.heightAt(20, 20) > 30);
+  assert.ok(t.isValley(135, 135));
+});
+
+test('difficulty follows slope thresholds', () => {
+  assert.equal(difficultyForSlope(8), 0);
+  assert.equal(difficultyForSlope(18), 1);
+  assert.equal(difficultyForSlope(27), 2);
+  assert.equal(difficultyForSlope(40), 3);
+});
+
+test('a traverse rates easier than the fall line', () => {
+  // A plain 26.6° slope falling toward +z.
+  const plane = { heightAt: (x, z) => 100 - 0.5 * z };
+  const straight = rateTrail(buildPath(plane, resample([{ x: 0, z: 0 }, { x: 0, z: 60 }])));
+  const traverse = rateTrail(buildPath(plane, resample([{ x: 0, z: 0 }, { x: 60, z: 60 }])));
+  assert.equal(straight.difficulty, 2); // black
+  assert.equal(traverse.difficulty, 1); // blue
+  assert.ok(traverse.maxSlope < straight.maxSlope);
+});
+
+test('lift stations swap so the bottom is the low end', () => {
+  const w = new World(1);
+  const r = w.addLift({ x: 60, z: 60 }, { x: 128, z: 128 });
+  assert.ok(r.ok);
+  assert.ok(r.lift.bottom.y < r.lift.top.y);
+});
+
+test('trails must start at a lift top or another trail', () => {
+  const w = new World(1);
+  const r = w.addTrail([{ x: 60, z: 60 }, { x: 130, z: 130 }]);
+  assert.equal(r.ok, false);
+});
+
+test('trails cannot climb', () => {
+  const { w, lift } = demoWorld();
+  const r = w.addTrail([{ x: lift.top.x, z: lift.top.z }, { x: 20, z: 20 }]);
+  assert.equal(r.ok, false);
+});
+
+test('branches attach to their parent trail', () => {
+  const { w, trail } = demoWorld();
+  const mid = trail.path[Math.floor(trail.path.length / 3)];
+  const r = w.addTrail([{ x: mid.x, z: mid.z }, { x: mid.x + 10, z: mid.z + 25 }, { x: 140, z: 128 }]);
+  assert.ok(r.ok, r.error);
+  assert.equal(r.trail.start.kind, 'trail');
+  assert.equal(r.trail.start.trailId, trail.id);
+  assert.ok(w.network.exits.get(trail.id).some((e) => e.kind === 'trail' && e.trailId === r.trail.id));
+});
+
+test('a full day runs: skiers ride, ski, and improve', () => {
+  const { w } = demoWorld();
+  while (w.phase === 'running') w.update(0.25);
+  const s = w.lastSummary;
+  assert.ok(s.visitors > 20, `visitors ${s.visitors}`);
+  assert.ok(s.runs > s.visitors, `runs ${s.runs}`);
+  assert.equal(w.skiers.size, 0);
+  const improved = [...w.guests.values()].filter((g) => g.totalRuns > 0);
+  assert.ok(improved.length > 0);
+});
+
+test('removing a lift sends its riders walking', () => {
+  const { w, lift } = demoWorld();
+  while (w.minutes < 10 * 60) w.update(0.25);
+  w.removeLift(lift.id);
+  for (const s of w.skiers.values()) assert.notEqual(s.state, 'riding');
+  for (let k = 0; k < 200; k++) w.update(0.25);
+});

@@ -1,0 +1,600 @@
+// The whole simulation: terrain, lifts, trails, skiers, and the day clock.
+// No rendering code here. The view reads this state each frame.
+
+import { Terrain } from './terrain.js';
+import { Rng, hashString } from './rng.js';
+import {
+  LIFT_TYPES,
+  SNAP,
+  TRAIL_WIDTH,
+  buildPath,
+  cablePoint,
+  closestOnPath,
+  localSlopes,
+  planLift,
+  rateTrail,
+  resample,
+  smooth,
+} from './network.js';
+import { makeGuest, skillLevelIndex } from './guests.js';
+import { updateSkier, placeAtBase } from './skier.js';
+
+import { DAY_END, DAY_START, LIFTS_CLOSE, LIFTS_OPEN, MINUTES_PER_SECOND } from './clock.js';
+
+export { DAY_END, DAY_START, LIFTS_CLOSE, LIFTS_OPEN, MINUTES_PER_SECOND };
+
+export class World {
+  constructor(seed = Date.now() % 1e9) {
+    this.seed = typeof seed === 'string' ? hashString(seed) : seed >>> 0;
+    this.terrain = new Terrain({ seed: this.seed });
+    this.rng = new Rng(this.seed ^ 0x5bd1e995);
+    this.nextId = 1;
+    this.lifts = new Map();
+    this.trails = new Map();
+    this.skiers = new Map();
+    this.guests = new Map();
+    this.day = 1;
+    this.minutes = DAY_START;
+    this.speed = 1;
+    this.phase = 'running'; // 'running' | 'summary'
+    this.revision = 0; // bumps whenever lifts/trails change, so views can rebuild
+    this.events = []; // short messages for the UI
+    this._clearTrees();
+    this._recomputeNetwork();
+    this._startDay();
+  }
+
+  // ---------------------------------------------------------------- clock
+
+  get liftsOpen() {
+    return this.minutes >= LIFTS_OPEN && this.minutes < LIFTS_CLOSE;
+  }
+
+  /** Advance the simulation by `realDt` real seconds (scaled by speed). */
+  update(realDt) {
+    if (this.phase !== 'running' || this.speed === 0) return;
+    let remaining = Math.min(realDt, 0.25) * this.speed;
+    while (remaining > 1e-6) {
+      const dt = Math.min(0.1, remaining);
+      remaining -= dt;
+      this._step(dt);
+      if (this.phase !== 'running') break;
+    }
+  }
+
+  _step(dt) {
+    const prevMinutes = this.minutes;
+    this.minutes += dt * MINUTES_PER_SECOND;
+    const dMin = this.minutes - prevMinutes;
+
+    // Arrivals.
+    while (this.arrivals.length && this.arrivals[0].time <= this.minutes) {
+      this._spawn(this.arrivals.shift().guestId);
+    }
+
+    for (const lift of this.lifts.values()) this._updateLift(lift, dt);
+    for (const skier of this.skiers.values()) updateSkier(this, skier, dt, dMin);
+    for (const [id, skier] of this.skiers) if (skier.state === 'gone') this._removeSkier(id);
+
+    if (prevMinutes < LIFTS_CLOSE && this.minutes >= LIFTS_CLOSE) {
+      this.notify('Lifts are closed for the day. Skiers are heading home.');
+    }
+    if ((this.minutes >= DAY_END && this.skiers.size === 0 && !this.arrivals.length) || this.minutes >= 19 * 60) {
+      this._endDay();
+    }
+  }
+
+  notify(text) {
+    this.events.push({ text, minutes: this.minutes, day: this.day });
+    if (this.events.length > 30) this.events.shift();
+  }
+
+  // ---------------------------------------------------------------- days
+
+  _startDay() {
+    this.minutes = DAY_START;
+    this.phase = 'running';
+    this.stats = {
+      visitors: 0,
+      newGuests: 0,
+      returning: 0,
+      runs: 0,
+      falls: 0,
+      injuries: 0,
+      levelUps: 0,
+      moodSum: 0,
+      moodCount: 0,
+      longestWait: 0,
+      hiked: 0,
+      noLiftLeft: 0,
+    };
+    this.arrivals = this._planArrivals();
+  }
+
+  _planArrivals() {
+    const rng = this.rng;
+    const usable = this.baseLifts().filter((l) => this.liftTopOptions(l.id).length > 0).length;
+    const trails = this.trails.size;
+    let count = usable === 0 ? 6 : Math.round(18 + 26 * usable + 5 * trails);
+    count = Math.min(260, count);
+    count = Math.round(count * rng.range(0.85, 1.15));
+
+    // Returning guests first: happier guests are more likely to come back.
+    const returning = [];
+    for (const g of this.guests.values()) {
+      if (g.lastMood === null) continue;
+      const p = 0.15 + 0.6 * (g.lastMood / 100);
+      if (rng.chance(p)) returning.push(g.id);
+      if (returning.length >= count * 0.6) break;
+    }
+    const list = [...returning];
+    while (list.length < count) {
+      const g = makeGuest(rng, this.nextId++);
+      this.guests.set(g.id, g);
+      list.push(g.id);
+    }
+    // Arrival times between 8:15 and 12:00, weighted toward the morning.
+    return list
+      .map((guestId) => ({ guestId, time: 8 * 60 + 15 + Math.pow(rng.next(), 1.6) * 225 }))
+      .sort((a, b) => a.time - b.time);
+  }
+
+  _endDay() {
+    this.phase = 'summary';
+    const s = this.stats;
+    this.lastSummary = {
+      day: this.day,
+      ...s,
+      avgMood: s.moodCount ? Math.round(s.moodSum / s.moodCount) : null,
+    };
+  }
+
+  /** Called by the UI after the day summary. */
+  nextDay() {
+    this.day += 1;
+    this.skiers.clear();
+    for (const lift of this.lifts.values()) this._resetLiftRuntime(lift);
+    this._startDay();
+  }
+
+  // ---------------------------------------------------------------- skiers
+
+  _spawn(guestId) {
+    const guest = this.guests.get(guestId);
+    if (!guest) return;
+    const rng = this.rng;
+    const skier = {
+      id: guest.id,
+      guest,
+      state: 'arriving',
+      skillAtArrival: guest.skill,
+      mood: guest.lastMood === null ? rng.range(62, 78) : 55 + (guest.lastMood - 50) * 0.3,
+      energy: rng.range(75, 100),
+      lane: rng.range(-1, 1),
+      carvePhase: rng.range(0, Math.PI * 2),
+      runs: 0,
+      falls: 0,
+      hadLunch: false,
+      waitMinutes: 0,
+      thoughts: [],
+      x: 0,
+      y: 0,
+      z: 0,
+      heading: 0,
+      pose: 'walk',
+      speed: 0,
+    };
+    guest.visits += 1;
+    if (guest.visits === 1) this.stats.newGuests += 1;
+    else this.stats.returning += 1;
+    this.stats.visitors += 1;
+    placeAtBase(this, skier);
+    this.skiers.set(skier.id, skier);
+  }
+
+  _removeSkier(id) {
+    const skier = this.skiers.get(id);
+    if (!skier) return;
+    const g = skier.guest;
+    g.lastMood = skier.mood;
+    g.totalRuns += skier.runs;
+    this.stats.moodSum += skier.mood;
+    this.stats.moodCount += 1;
+    if (skillLevelIndex(g.skill) > skillLevelIndex(skier.skillAtArrival)) this.stats.levelUps += 1;
+    this.skiers.delete(id);
+  }
+
+  // ---------------------------------------------------------------- lifts
+
+  planLift(a, b) {
+    return planLift(this.terrain, a, b);
+  }
+
+  addLift(a, b) {
+    const plan = this.planLift(a, b);
+    if (!plan.ok) return plan;
+    const id = this.nextId++;
+    const lift = { id, name: `Lift ${this._countName(this.lifts)}`, ...plan.lift };
+    this._resetLiftRuntime(lift);
+    this.lifts.set(id, lift);
+    this._clearTrees();
+    this._recomputeNetwork();
+    return { ok: true, lift };
+  }
+
+  _resetLiftRuntime(lift) {
+    const spec = LIFT_TYPES[lift.type];
+    const loop = lift.length * 2;
+    const count = Math.max(2, Math.floor(loop / spec.chairSpacing));
+    lift.loop = loop;
+    lift.chairSpacing = loop / count;
+    lift.phase = 0;
+    lift.chairs = Array.from({ length: count }, () => []);
+    lift.queue = [];
+  }
+
+  _countName(map) {
+    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    const i = map.size;
+    return i < 26 ? letters[i] : `${i + 1}`;
+  }
+
+  /** Chair k: position along the loop (0..loop) and whether it is going up. */
+  chairInfo(lift, k) {
+    const p = (lift.phase + k * lift.chairSpacing) % lift.loop;
+    const up = p < lift.length;
+    const f = up ? p / lift.length : (lift.loop - p) / lift.length;
+    return { p, up, f };
+  }
+
+  /** World position of chair k (for rendering and riders). */
+  chairPosition(lift, k) {
+    const { up, f } = this.chairInfo(lift, k);
+    const c = cablePoint(lift, f);
+    const side = up ? 0.9 : -0.9;
+    // Perpendicular to the lift line.
+    const px = -lift.dirZ * side;
+    const pz = lift.dirX * side;
+    return { x: c.x + px, y: c.y - 1.1, z: c.z + pz, up, heading: Math.atan2(lift.dirX, lift.dirZ) + (up ? 0 : Math.PI) };
+  }
+
+  _updateLift(lift, dt) {
+    const spec = LIFT_TYPES[lift.type];
+    const before = lift.phase;
+    lift.phase = (lift.phase + spec.speed * dt) % lift.loop;
+    for (let k = 0; k < lift.chairs.length; k++) {
+      const p0 = (before + k * lift.chairSpacing) % lift.loop;
+      const p1 = (lift.phase + k * lift.chairSpacing) % lift.loop;
+      const wrapped = p1 < p0; // passed the bottom station
+      const crossedTop = p0 < lift.length && p1 >= lift.length;
+      if (crossedTop) {
+        for (const sid of lift.chairs[k]) {
+          const skier = this.skiers.get(sid);
+          if (skier) skier.arrivedAtTop = true;
+        }
+        lift.chairs[k] = [];
+      }
+      if (wrapped && this.liftsOpen && lift.queue.length) {
+        const riders = lift.queue.splice(0, spec.seats);
+        lift.chairs[k] = riders;
+        riders.forEach((sid, seat) => {
+          const skier = this.skiers.get(sid);
+          if (skier) {
+            skier.state = 'riding';
+            skier.liftId = lift.id;
+            skier.chair = k;
+            skier.seat = seat;
+          }
+        });
+      }
+    }
+    // Skiers still in line when the lift closes give up and walk down.
+    if (!this.liftsOpen && this.minutes >= LIFTS_CLOSE && lift.queue.length) {
+      for (const sid of lift.queue) {
+        const skier = this.skiers.get(sid);
+        if (skier) skier.liftClosed = true;
+      }
+      lift.queue = [];
+    }
+  }
+
+  /** Lifts whose bottom station is in the valley, reachable on foot from the base. */
+  baseLifts() {
+    return [...this.lifts.values()].filter((l) => this.terrain.isValley(l.bottom.x, l.bottom.z));
+  }
+
+  /** Trails a skier can start on at the top of a lift: [{trailId, s}]. */
+  liftTopOptions(liftId) {
+    return this.network?.liftTop.get(liftId) || [];
+  }
+
+  // ---------------------------------------------------------------- trails
+
+  /**
+   * Check a drawn trail. `raw` is a list of {x, z} world points, top to bottom.
+   * Returns {ok, error?, trail?, path?, rating?}.
+   */
+  planTrail(raw) {
+    const terrain = this.terrain;
+    if (raw.length < 2) return { ok: false, error: 'Draw a longer trail.' };
+    const first = raw[0];
+    const last = raw[raw.length - 1];
+
+    const start = this._snapStart(first);
+    if (!start) return { ok: false, error: "Start your trail at a lift's top station or on another trail." };
+    const end = this._snapEnd(last, start);
+    if (!end) {
+      return { ok: false, error: 'End your trail at a lift, another trail, or the base area in the valley.' };
+    }
+
+    // Replace the finger's first and last points with the snapped connection points.
+    const middle = raw.filter(
+      (p) => Math.hypot(p.x - start.x, p.z - start.z) > 1.2 && Math.hypot(p.x - end.x, p.z - end.z) > 1.2,
+    );
+    const pts = resample(smooth(resample([start, ...middle, end], 1), 3), 1);
+    const path = buildPath(terrain, pts);
+    const rating = rateTrail(path);
+    if (rating.length < 8) return { ok: false, error: 'This trail is too short.' };
+
+    // Trails must go downhill (small bumps are fine).
+    let lowest = path[0].y;
+    for (const p of path) {
+      if (p.y > lowest + 0.9) {
+        return { ok: false, error: "Trails can't go uphill. Draw downhill from the start.", path, rating };
+      }
+      lowest = Math.min(lowest, p.y);
+    }
+    if (!path.every((p) => terrain.inBounds(p.x, p.z, 1))) {
+      return { ok: false, error: 'Keep the trail inside the map.', path, rating };
+    }
+    return { ok: true, path, rating, start: start.attach, end: end.attach };
+  }
+
+  addTrail(raw) {
+    const plan = this.planTrail(raw);
+    if (!plan.ok) return plan;
+    const id = this.nextId++;
+    const trail = {
+      id,
+      name: this._trailName(),
+      path: plan.path,
+      slopes: localSlopes(plan.path),
+      start: plan.start,
+      end: plan.end,
+      ...plan.rating,
+    };
+    this.trails.set(id, trail);
+    this._clearTrees();
+    this._recomputeNetwork();
+    return { ok: true, trail };
+  }
+
+  _trailName() {
+    const a = ['Powder', 'Pine', 'Fox', 'Bluebird', 'Summit', 'Elk', 'Cedar', 'Raven', 'Glacier', 'Aspen', 'Ptarmigan', 'Comet', 'Lynx', 'Marmot', 'Silver', 'Hidden', 'Lucky', 'Sunny', 'Frosty', 'Lazy'];
+    const b = ['Run', 'Way', 'Glade', 'Chute', 'Bowl', 'Trail', 'Ridge', 'Alley', 'Line', 'Express', 'Meadow', 'Drop'];
+    const used = new Set([...this.trails.values()].map((t) => t.name));
+    for (let k = 0; k < 40; k++) {
+      const n = `${this.rng.pick(a)} ${this.rng.pick(b)}`;
+      if (!used.has(n)) return n;
+    }
+    return `Trail ${this.trails.size + 1}`;
+  }
+
+  _snapStart(p) {
+    let best = null;
+    for (const lift of this.lifts.values()) {
+      const d = Math.hypot(p.x - lift.top.x, p.z - lift.top.z);
+      if (d < SNAP.lift && (!best || d < best.d)) {
+        best = { d, x: lift.top.x, z: lift.top.z, attach: { kind: 'lift', liftId: lift.id } };
+      }
+    }
+    if (best) return best;
+    for (const trail of this.trails.values()) {
+      const c = closestOnPath(trail.path, p.x, p.z);
+      if (c.dist < SNAP.trail && c.s < trail.length - 2 && (!best || c.dist < best.d)) {
+        best = { d: c.dist, x: c.x, z: c.z, attach: { kind: 'trail', trailId: trail.id, s: c.s } };
+      }
+    }
+    return best;
+  }
+
+  _snapEnd(p, start) {
+    let best = null;
+    for (const lift of this.lifts.values()) {
+      const d = Math.hypot(p.x - lift.bottom.x, p.z - lift.bottom.z);
+      if (d < SNAP.lift && (!best || d < best.d)) {
+        best = { d, x: lift.bottom.x, z: lift.bottom.z, attach: { kind: 'lift', liftId: lift.id } };
+      }
+    }
+    if (best) return best;
+    for (const trail of this.trails.values()) {
+      const c = closestOnPath(trail.path, p.x, p.z);
+      if (c.dist >= SNAP.trail) continue;
+      // Merging back into the trail you branched from must be further down it.
+      if (start.attach.kind === 'trail' && start.attach.trailId === trail.id && c.s <= start.attach.s + 4) continue;
+      if (!best || c.dist < best.d) {
+        best = { d: c.dist, x: c.x, z: c.z, attach: { kind: 'trail', trailId: trail.id, s: c.s } };
+      }
+    }
+    if (best) return best;
+    if (this.terrain.isValley(p.x, p.z)) return { d: 0, x: p.x, z: p.z, attach: { kind: 'base' } };
+    return null;
+  }
+
+  // ---------------------------------------------------------------- removal
+
+  removeLift(id) {
+    const lift = this.lifts.get(id);
+    if (!lift) return;
+    this.lifts.delete(id);
+    for (const trail of this.trails.values()) {
+      if (trail.start.kind === 'lift' && trail.start.liftId === id) trail.start = { kind: 'none' };
+      if (trail.end.kind === 'lift' && trail.end.liftId === id) trail.end = this._fallbackEnd(trail);
+    }
+    for (const skier of this.skiers.values()) {
+      if (skier.liftId === id && (skier.state === 'riding' || skier.state === 'queue' || skier.state === 'walking')) {
+        skier.state = 'hiking';
+        skier.target = null;
+      }
+    }
+    this._restoreTrees();
+    this._recomputeNetwork();
+  }
+
+  removeTrail(id) {
+    const trail = this.trails.get(id);
+    if (!trail) return;
+    this.trails.delete(id);
+    for (const t of this.trails.values()) {
+      if (t.start.kind === 'trail' && t.start.trailId === id) t.start = { kind: 'none' };
+      if (t.end.kind === 'trail' && t.end.trailId === id) t.end = this._fallbackEnd(t);
+    }
+    for (const skier of this.skiers.values()) {
+      if (skier.trailId === id && skier.state === 'skiing') {
+        skier.state = 'hiking';
+        skier.target = null;
+      }
+    }
+    this._restoreTrees();
+    this._recomputeNetwork();
+  }
+
+  _fallbackEnd(trail) {
+    const last = trail.path[trail.path.length - 1];
+    return this.terrain.isValley(last.x, last.z) ? { kind: 'base' } : { kind: 'none' };
+  }
+
+  // ---------------------------------------------------------------- network
+
+  /** Rebuild the lookup tables skiers use to find their way around. */
+  _recomputeNetwork() {
+    const liftTop = new Map();
+    const exits = new Map();
+    for (const lift of this.lifts.values()) {
+      const options = [];
+      for (const trail of this.trails.values()) {
+        if (trail.start.kind === 'lift' && trail.start.liftId === lift.id) {
+          options.push({ trailId: trail.id, s: 0 });
+          continue;
+        }
+        const c = closestOnPath(trail.path, lift.top.x, lift.top.z);
+        if (c.dist < SNAP.lift && c.s < trail.length - 4) options.push({ trailId: trail.id, s: c.s });
+      }
+      liftTop.set(lift.id, options);
+    }
+    for (const trail of this.trails.values()) {
+      const list = [];
+      for (const other of this.trails.values()) {
+        if (other.start.kind === 'trail' && other.start.trailId === trail.id) {
+          list.push({ s: other.start.s, kind: 'trail', trailId: other.id });
+        }
+      }
+      for (const lift of this.lifts.values()) {
+        if (trail.end.kind === 'lift' && trail.end.liftId === lift.id) continue;
+        const c = closestOnPath(trail.path, lift.bottom.x, lift.bottom.z);
+        if (c.dist < SNAP.lift && c.s < trail.length - 3) list.push({ s: c.s, kind: 'lift', liftId: lift.id });
+      }
+      list.sort((a, b) => a.s - b.s);
+      exits.set(trail.id, list);
+    }
+    this.network = { liftTop, exits };
+    this.revision += 1;
+    if (this.arrivals) this._topUpArrivals();
+  }
+
+  /** Word spreads when you build: more guests show up later the same morning. */
+  _topUpArrivals() {
+    if (this.phase !== 'running' || this.minutes > 11 * 60) return;
+    const usable = this.baseLifts().filter((l) => this.liftTopOptions(l.id).length > 0).length;
+    if (!usable) return;
+    const target = Math.min(260, Math.round(18 + 26 * usable + 5 * this.trails.size));
+    const fraction = (11 * 60 - this.minutes) / (11 * 60 - DAY_START);
+    const expected = this.stats.visitors + this.arrivals.length;
+    const extra = Math.round((target - expected) * fraction);
+    for (let k = 0; k < extra; k++) {
+      const g = makeGuest(this.rng, this.nextId++);
+      this.guests.set(g.id, g);
+      this.arrivals.push({ guestId: g.id, time: this.minutes + 2 + this.rng.next() * (11 * 60 - this.minutes) });
+    }
+    this.arrivals.sort((a, b) => a.time - b.time);
+  }
+
+  // ---------------------------------------------------------------- trees
+
+  _clearTrees() {
+    const trailClear = TRAIL_WIDTH / 2 + 1.3;
+    for (const tree of this.terrain.trees) {
+      if (tree.cleared) continue;
+      if (this._treeBlocked(tree, trailClear)) tree.cleared = true;
+    }
+  }
+
+  _restoreTrees() {
+    // Prototype: trees grow back instantly when what cleared them is removed.
+    const trailClear = TRAIL_WIDTH / 2 + 1.3;
+    for (const tree of this.terrain.trees) tree.cleared = this._treeBlocked(tree, trailClear);
+  }
+
+  _treeBlocked(tree, trailClear) {
+    for (const trail of this.trails.values()) {
+      const b = trail.bounds || (trail.bounds = boundsOf(trail.path));
+      if (tree.x < b.minX - trailClear || tree.x > b.maxX + trailClear || tree.z < b.minZ - trailClear || tree.z > b.maxZ + trailClear) continue;
+      if (closestOnPath(trail.path, tree.x, tree.z).dist < trailClear) return true;
+    }
+    for (const lift of this.lifts.values()) {
+      const dx = tree.x - lift.bottom.x;
+      const dz = tree.z - lift.bottom.z;
+      const along = dx * lift.dirX + dz * lift.dirZ;
+      const across = Math.abs(-dx * lift.dirZ + dz * lift.dirX);
+      if (along > -4 && along < lift.length + 4 && across < 2.6) return true;
+    }
+    const lodge = this.terrain.base.lodge;
+    if (Math.hypot(tree.x - lodge.x, tree.z - lodge.z) < 14) return true;
+    return false;
+  }
+
+  // ---------------------------------------------------------------- queries
+
+  skiersOnTrail(trailId) {
+    let n = 0;
+    for (const s of this.skiers.values()) if (s.state === 'skiing' && s.trailId === trailId) n++;
+    return n;
+  }
+
+  ridersOnLift(liftId) {
+    let n = 0;
+    for (const s of this.skiers.values()) if (s.state === 'riding' && s.liftId === liftId) n++;
+    return n;
+  }
+
+  /** Estimated wait in game minutes for a lift's line. */
+  waitMinutes(lift) {
+    const spec = LIFT_TYPES[lift.type];
+    const chairsPerSecond = spec.speed / lift.chairSpacing;
+    const seconds = lift.queue.length / (chairsPerSecond * spec.seats);
+    return seconds * MINUTES_PER_SECOND;
+  }
+
+  clockText() {
+    const m = Math.floor(this.minutes);
+    let h = Math.floor(m / 60);
+    const mm = String(m % 60).padStart(2, '0');
+    const ampm = h >= 12 ? 'PM' : 'AM';
+    h = h % 12 || 12;
+    return `${h}:${mm} ${ampm}`;
+  }
+}
+
+function boundsOf(path) {
+  let minX = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxZ = -Infinity;
+  for (const p of path) {
+    minX = Math.min(minX, p.x);
+    maxX = Math.max(maxX, p.x);
+    minZ = Math.min(minZ, p.z);
+    maxZ = Math.max(maxZ, p.z);
+  }
+  return { minX, minZ, maxX, maxZ };
+}

@@ -203,6 +203,8 @@ class Game {
     }
     this.drawing = true;
     this.pointer = { x: sx, y: sy };
+    this.strokeStart = { x: sx, y: sy };
+    this.edgePush = 0;
     this.hud.hideCard();
     return true;
   }
@@ -322,6 +324,9 @@ class Game {
   /** While drawing near a screen edge, scroll the camera so long trails fit. */
   edgeScroll(dt) {
     if (!this.drawing || !this.pointer) return;
+    // Only after this stroke has really moved, so resuming near an edge doesn't scroll at once.
+    const st = this.strokeStart;
+    if (st && Math.hypot(this.pointer.x - st.x, this.pointer.y - st.y) < 40) return;
     const margin = 56;
     const { x, y } = this.pointer;
     const w = window.innerWidth;
@@ -332,8 +337,13 @@ class Game {
     if (x > w - margin) dx = (x - (w - margin)) / margin;
     if (y < margin + 50) dy = -(margin + 50 - y) / margin;
     if (y > h - margin - 90) dy = (y - (h - margin - 90)) / margin;
-    if (!dx && !dy) return;
-    const speed = 420 * dt; // pixels per second at full push
+    if (!dx && !dy) {
+      this.edgePush = 0;
+      return;
+    }
+    // Ease in over about half a second instead of lurching.
+    this.edgePush = Math.min(1, (this.edgePush || 0) + dt * 2);
+    const speed = 360 * dt * this.edgePush; // pixels per second at full push
     const cx = w / 2;
     const cy = h / 2;
     this.onPan(cx + dx * speed, cy + dy * speed, cx, cy);
@@ -696,8 +706,9 @@ class Game {
       }
     }
 
-    // Keep what you're looking at visible above an open card.
-    const lift = this.hud.cardOpen ? 0.3 : 0;
+    // While following a skier, keep them visible above the open card. Never shift
+    // the view otherwise: moving the camera under a finger that is building feels like a jump.
+    const lift = this.hud.cardOpen && this.follow ? 0.3 : 0;
     if (this.view.liftFraction !== lift) this.view.setLift(lift);
 
     this.hudTimer -= dt;

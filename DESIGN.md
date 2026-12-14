@@ -49,6 +49,8 @@ A cozy, low-poly, isometric **tycoon game for mobile**. You're given a freshly g
 | Andes (South America) | Huge and remote | Few day-trippers, so lodging drives the economy |
 | Southern Alps (New Zealand) | Small, rugged club fields | Steep access roads; rope tows are very useful |
 
+- **Southern Hemisphere presets** (Andes, Southern Alps) use **inverted seasons:** winter, and the operating season, runs roughly June–September. The gameplay structure is the same; only the calendar flips.
+
 ## 6. Building the mountain
 
 ### Lifts
@@ -69,6 +71,7 @@ A cozy, low-poly, isometric **tycoon game for mobile**. You're given a freshly g
 - They plan routes through the lift and trail network based on skill and preference. Ending up on terrain too hard for them causes falls, injuries and bad moods.
 - **Skiers improve.** Time on the slopes and **ski school** raise their skill. Returning guests remember the resort, so a good beginner area now grows tomorrow's advanced crowd.
 - Guest types: day-trippers, weekenders, week-long vacationers, locals with season passes.
+- **Tap a skier to inspect them:** name, skill level and progress, mood and why, preferences, current plan (which lift or trail next), money spent today, and whether they're a returning guest.
 - Guests spend on tickets, rentals, lessons, food, shopping, lodging and attractions.
 
 ## 8. Mountain systems
@@ -88,7 +91,7 @@ A cozy, low-poly, isometric **tycoon game for mobile**. You're given a freshly g
   - Your **first 2 staff** do not need housing.
   - Once you hire a **3rd**, **all** staff need beds in town.
   - This is intentional: it's the moment the town stops being optional.
-  - *To decide:* what happens if housing is lost or staff drop back to 2 (e.g. unhoused staff quit, or work at reduced efficiency).
+  - **Unhoused staff** work slower and, if they stay unhoused, eventually quit. A warning shows while they're unhappy, so you have time to build beds before you lose them.
 
 ## 10. The ski town
 
@@ -107,6 +110,7 @@ The valley below the mountain, competing for limited flat land and budget with p
 - **Bankruptcy** ends the game, **with one rescue loan:**
   - The first time you'd go bankrupt, a loan kicks in automatically and saves you.
   - Repayments are taken from income each season.
+  - Starting numbers (to be balanced in playtesting): the loan clears your debt and adds enough cash to run one more season, and is repaid over about 3 seasons with modest interest.
   - It can only happen once. A second bankruptcy ends the game.
 
 ## 12. Goals
@@ -116,7 +120,7 @@ The valley below the mountain, competing for limited flat land and budget with p
 
 ## 13. Look & feel
 
-- Isometric camera with pinch to zoom, drag to pan, and maybe rotation in 90° steps.
+- **Fixed-angle** isometric camera with pinch to zoom and drag to pan; no rotation. Mountains are generated and lit so the skiable face points toward the camera, and trees and buildings fade out when they hide a skier or a trail.
 - Low-poly, soft colors, warm lighting at dusk, snow particles, little skiers with visible personality.
 - Calm, cozy music; ambient lift and wind sounds.
 
@@ -132,8 +136,4 @@ The valley below the mountain, competing for limited flat land and budget with p
 
 ## 15. Open questions
 
-- What happens to unhoused staff after the 3rd hire (quit vs. reduced efficiency)?
-- Loan size and repayment terms.
-- Do Southern Hemisphere presets (Andes, New Zealand) just reuse the same season calendar, or flip it for flavor?
-- Is camera rotation needed, or is one fixed isometric view enough?
-- How much control does the player have over individual guests (none, or tap to inspect)?
+- None blocking the prototype. Balance numbers (prices, wages, loan size, skier improvement rate) will be tuned in playtesting.

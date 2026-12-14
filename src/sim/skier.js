@@ -1,12 +1,14 @@
 // What each skier does: arrive, pick a lift, queue, ride, choose trails,
 // ski (and sometimes fall), get better, take a lunch break, and go home.
 
-import { DIFFICULTIES, TRAIL_WIDTH, difficultyForSlope, pointAt } from './network.js';
+import { DIFFICULTIES, LIFT_TYPES, difficultyForSlope, pointAt } from './network.js';
+import { GROOMING, LODGE_TIERS } from './economy.js';
 import { MAX_SKILL, skillName } from './guests.js';
 import { LIFTS_CLOSE, LIFTS_OPEN } from './clock.js';
 
 const WALK_SPEED = 1.5;
 const HIKE_SPEED = 1.0;
+export const CROWDED = 3; // skiers per 100 square units of trail
 
 // ---------------------------------------------------------------- scoring
 
@@ -45,12 +47,13 @@ export function trailAppeal(skier, trail) {
 
 /** How much a skier wants to take a lift, based on the best trail from its top and the line. */
 export function liftAppeal(world, skier, lift) {
+  if (lift.closed) return 0;
   const options = world.liftTopOptions(lift.id);
   if (!options.length) return 0;
   let best = 0;
   for (const o of options) {
     const t = world.trails.get(o.trailId);
-    if (t) best = Math.max(best, trailAppeal(skier, t));
+    if (t && !t.closed) best = Math.max(best, trailAppeal(skier, t));
   }
   const wait = world.waitMinutes(lift);
   return best / (1 + wait / 25);
@@ -117,7 +120,19 @@ function decideAtBase(world, skier) {
     goHome(world, skier);
     return;
   }
-  if (!skier.hadLunch && world.minutes > 11 * 60 + 30 && skier.energy < 55) {
+  if (!skier.hadLunch && world.minutes > 11 * 60 + 30 && skier.energy < 80) {
+    const tier = LODGE_TIERS[world.lodge.tier];
+    let inside = 0;
+    for (const s of world.skiers.values()) if (s.state === 'lodge') inside++;
+    if (world.lodge.closed || inside >= tier.seats) {
+      // No seat: grab a snack outside and carry on, a little grumpier.
+      skier.hadLunch = true;
+      skier.energy = Math.min(100, skier.energy + 12);
+      skier.mood -= 6;
+      world.stats.lodgeFull = (world.stats.lodgeFull || 0) + 1;
+      think(skier, world.lodge.closed ? 'The lodge is closed today. Just a granola bar for lunch.' : 'The lodge is packed! No seats anywhere.');
+      return;
+    }
     skier.state = 'lodge';
     skier.timer = world.rng.range(25, 45);
     skier.pose = 'hidden';
@@ -136,9 +151,12 @@ function decideAtBase(world, skier) {
     .map((lift) => ({ value: lift, weight: liftAppeal(world, skier, lift) }))
     .filter((o) => o.weight > 0);
   if (!options.length) {
-    skier.mood -= 20;
+    // Lifts closed for upgrades are easier to forgive than an empty mountain.
+    const underWork = [...world.lifts.values()].some((l) => l.closed);
+    skier.mood -= underWork ? 8 : 20;
     world.stats.noLiftLeft += 1;
-    think(skier, "There's nothing to ski here yet.");
+    if (underWork) world.stats.closedLeft = (world.stats.closedLeft || 0) + 1;
+    think(skier, underWork ? 'The lifts are closed for work today. Oh well.' : "There's nothing to ski here yet.");
     goHome(world, skier);
     return;
   }
@@ -159,6 +177,9 @@ function goHome(world, skier) {
 function startTrail(world, skier, trailId, s, fromRun = false) {
   const trail = world.trails.get(trailId);
   if (!trail) return startHike(world, skier, 'The trail I wanted is gone.');
+  skier.mood += GROOMING[trail.grooming].runMood;
+  if (trail.grooming === 2 && world.rng.chance(0.3)) think(skier, `Fresh corduroy on ${trail.name}!`);
+  else if (trail.grooming === 0 && world.rng.chance(0.3)) think(skier, `${trail.name} is all bumps and ruts.`);
   skier.state = 'skiing';
   skier.pose = 'ski';
   skier.trailId = trailId;
@@ -178,7 +199,10 @@ function chooseAtTop(world, skier, lift) {
   if (!options.length) return startHike(world, skier, "There's no trail down from this lift!");
   const pick = world.rng.weighted(
     options
-      .map((o) => ({ value: o, weight: world.trails.has(o.trailId) ? trailAppeal(skier, world.trails.get(o.trailId)) : 0 }))
+      .map((o) => {
+        const t = world.trails.get(o.trailId);
+        return { value: o, weight: t && !t.closed ? trailAppeal(skier, t) : 0 };
+      })
       .filter((o) => o.weight > 0),
   );
   if (!pick) return startHike(world, skier, "There's no trail down from this lift!");
@@ -231,8 +255,9 @@ function finishRun(world, skier) {
 }
 
 function joinLiftAtBottom(world, skier, lift) {
-  if (!world.liftsOpen || !world.liftTopOptions(lift.id).length) {
-    return startHike(world, skier, world.liftsOpen ? 'This lift goes nowhere.' : 'The lift is closed. Walking down.');
+  if (!world.liftsOpen || lift.closed || !world.liftTopOptions(lift.id).length) {
+    const why = lift.closed ? 'This lift is closed for work today.' : world.liftsOpen ? 'This lift goes nowhere.' : 'The lift is closed. Walking down.';
+    return startHike(world, skier, why);
   }
   skier.state = 'queue';
   skier.liftId = lift.id;
@@ -270,7 +295,7 @@ function wantsToStop(world, skier) {
 function handleExit(world, skier, trail, exit) {
   if (exit.kind === 'trail') {
     const other = world.trails.get(exit.trailId);
-    if (!other) return false;
+    if (!other || other.closed) return false;
     const stay = trailAppeal(skier, trail) * 1.7;
     const go = trailAppeal(skier, other);
     if (world.rng.next() * (stay + go) < go) {
@@ -282,7 +307,7 @@ function handleExit(world, skier, trail, exit) {
   }
   if (exit.kind === 'lift') {
     const lift = world.lifts.get(exit.liftId);
-    if (!lift || !world.liftsOpen || wantsToStop(world, skier)) return false;
+    if (!lift || !world.liftsOpen || lift.closed || wantsToStop(world, skier)) return false;
     const go = liftAppeal(world, skier, lift) * 0.8;
     const stay = 0.6;
     if (go > 0 && world.rng.next() * (stay + go) < go) {
@@ -365,16 +390,18 @@ export function updateSkier(world, skier, dt, dMin) {
         break;
       }
       const c = world.chairPosition(lift, skier.chair);
-      const off = skier.seat ? 0.3 : -0.3;
+      const spec = LIFT_TYPES[lift.type];
+      const off = (skier.seat - (spec.seats - 1) / 2) * 0.55;
       skier.x = c.x - lift.dirZ * off;
       skier.z = c.z + lift.dirX * off;
       skier.y = c.y;
       skier.heading = c.heading;
-      skier.pose = 'sit';
+      // Gondola riders sit inside the cabin.
+      skier.pose = spec.enclosed ? 'hidden' : 'sit';
       break;
     }
     case 'skiing':
-      updateSkiing(world, skier, dt);
+      updateSkiing(world, skier, dt, dMin);
       break;
     case 'fallen':
       skier.timer -= dt;
@@ -404,9 +431,11 @@ export function updateSkier(world, skier, dt, dMin) {
     case 'lodge':
       skier.timer -= dMin;
       if (skier.timer <= 0) {
+        const tier = LODGE_TIERS[world.lodge.tier];
         skier.energy = Math.min(100, skier.energy + 35);
-        skier.mood += 4;
+        skier.mood += 4 + tier.mood;
         skier.hadLunch = true;
+        world.cashFood(tier.spend);
         skier.state = 'base';
         skier.pose = 'walk';
         const pz = plaza(world);
@@ -422,7 +451,7 @@ export function updateSkier(world, skier, dt, dMin) {
   }
 }
 
-function updateSkiing(world, skier, dt) {
+function updateSkiing(world, skier, dt, dMin) {
   const trail = world.trails.get(skier.trailId);
   if (!trail) return startHike(world, skier, 'The trail disappeared!');
   const skill = skier.guest.skill;
@@ -451,14 +480,20 @@ function updateSkiing(world, skier, dt) {
   const level = difficultyForSlope(slope) + 1;
   skier.runMaxLevel = Math.max(skier.runMaxLevel || 0, level);
   const gap = level - skill;
-  const fallRate = gap > 0.4 ? 0.028 * gap * gap + 0.006 : 0.001;
+  const fallRate = (gap > 0.4 ? 0.028 * gap * gap + 0.006 : 0.001) * GROOMING[trail.grooming].fallMult;
+
+  // Crowded trails are no fun.
+  if (trail.crowd > CROWDED) {
+    skier.mood -= dMin * 0.05 * (trail.crowd - CROWDED);
+    if (world.rng.next() < dt * 0.03) think(skier, `${trail.name} is way too crowded.`);
+  }
   if (world.rng.next() < fallRate * dt) {
     skier.falls += 1;
     skier.runFalls = (skier.runFalls || 0) + 1;
     world.stats.falls += 1;
     skier.mood -= 4;
     skier.speed = 0;
-    const injuryChance = gap > 1 ? 0.08 : 0.01;
+    const injuryChance = (gap > 1 ? 0.08 : 0.01) * (trail.nets ? 0.35 : 1);
     if (world.rng.next() < injuryChance) {
       skier.state = 'injured';
       skier.pose = 'fallen';
@@ -485,7 +520,7 @@ function updateSkiing(world, skier, dt) {
 
 function placeOnTrail(world, skier, trail, dt) {
   const p = pointAt(trail.path, skier.s);
-  const half = TRAIL_WIDTH / 2 - 0.6;
+  const half = trail.width / 2 - 0.6;
   const skill = skier.guest.skill;
   skier.carvePhase += dt * (1 + skier.speed * 0.35);
   const amp = 0.35 + 0.25 * Math.min(skill, 3);

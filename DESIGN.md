@@ -65,6 +65,23 @@ A cozy, low-poly, isometric **tycoon game for mobile**. You're given a freshly g
 - Settings per trail: open/closed, groomed/ungroomed, snowmaking, night lighting.
 - Special terrain (later): terrain park, glades (gladed tree skiing), bowls.
 
+### Upgrades (per structure)
+
+Every lift, trail and building can be upgraded on its own. Tap it, and its card shows the available upgrades with their cost, what they improve and the extra daily upkeep. Each tier looks different on the mountain.
+
+- **Upgrading takes time:** the structure closes for the rest of the day and reopens upgraded the next morning. Once seasons exist, big upgrades (e.g. a gondola) become summer-only projects.
+- **Unlocking:** mostly just money. Better tiers can be locked behind **research**, and the top tiers also need a **milestone or reputation** level.
+- **Lifts** keep their line and stations: double chair → quad chair → high-speed quad (research) → gondola (research + 4-star reputation). Gondolas will keep running in storms once weather exists. Add-ons later: covered bubble, night lighting.
+- **Trails:** grooming (none / occasional / nightly, where nightly needs research), widening (less crowding), safety nets (research; fewer injuries), regrading (research; earthworks that take a few degrees off the steepest pitch, so a near-green blue can become a real green). Snowmaking and lighting come with their own build steps.
+- **Buildings:** the base lodge goes warming hut → lodge → grand lodge (milestone). More lunch seats, more spending per guest, better mood. Future town buildings get tiers the same way.
+- Upgrades add upkeep, so over-upgrading can drain the bank. The payoff is happier guests, more of whom come back.
+
+### Research
+
+- One project at a time. It costs money up front and finishes after a few days.
+- Projects unlock upgrades (detachable grips → high-speed quads, snowcat fleet → nightly grooming, safety netting, earthworks → regrading, gondola cabins → gondolas).
+- Some projects need a milestone or reputation level before they can start.
+
 ## 7. Skiers (guests)
 
 - Each guest has: **skill level, budget, preferences** (groomers, powder, park, trees, après), **mood**, and **energy**.
@@ -106,7 +123,9 @@ The valley below the mountain, competing for limited flat land and budget with p
 ## 11. Economy & failure
 
 - Income: lift tickets, season passes, rentals, lessons, town businesses, lodging, summer activities.
-- Costs: construction, staff wages, power and water, maintenance, upkeep, loan repayments.
+- Costs: construction, upgrades, research, staff wages, power and water, maintenance, upkeep, loan repayments.
+- **Ticket price** is set by the player. Guests judge it against the resort's reputation: overpriced tickets mean fewer visitors and grumpier ones, while a bargain draws crowds.
+- **Reputation** (stars) follows guest happiness over the last few days and drives how many guests come.
 - **Bankruptcy** ends the game, **with one rescue loan:**
   - The first time you'd go bankrupt, a loan kicks in automatically and saves you.
   - Repayments are taken from income each season.

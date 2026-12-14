@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { World } from '../src/sim/world.js';
+import { buyUpgrade, startResearch, upgradeOptions } from '../src/sim/business.js';
 import { Terrain } from '../src/sim/terrain.js';
 import { buildPath, difficultyForSlope, rateTrail, resample } from '../src/sim/network.js';
 
@@ -111,4 +112,96 @@ test('removing a lift sends its riders walking', () => {
   w.removeLift(lift.id);
   for (const s of w.skiers.values()) assert.notEqual(s.state, 'riding');
   for (let k = 0; k < 200; k++) w.update(0.25);
+});
+
+// ---------------------------------------------------------------- economy
+
+test('building costs money and is refused when you cannot afford it', () => {
+  const w = new World(1);
+  const start = w.cash;
+  const plan = w.planLift({ x: 128, z: 128 }, { x: 60, z: 60 });
+  assert.ok(plan.cost > 0);
+  const lift = w.addLift({ x: 128, z: 128 }, { x: 60, z: 60 });
+  assert.equal(w.cash, start - plan.cost);
+  w.cash = 100;
+  const again = w.addLift({ x: 120, z: 132 }, { x: 70, z: 50 });
+  assert.equal(again.ok, false);
+  assert.equal(again.code, 'money');
+  assert.equal(w.cash, 100);
+  w.removeLift(lift.lift.id);
+  assert.equal(w.cash, 100 + Math.round(plan.cost * 0.25));
+});
+
+test('a day of skiing sells tickets and pays the bills', () => {
+  const { w } = demoWorld();
+  while (w.phase === 'running') w.update(0.25);
+  const f = w.lastSummary.finance;
+  assert.equal(f.ledger.tickets, w.lastSummary.visitors * w.ticketPrice);
+  assert.ok(f.ledger.upkeep > 0);
+  assert.ok(f.reputation >= 0 && f.reputation <= 5);
+});
+
+test('upgrades close the structure until tomorrow, then apply', () => {
+  const { w, lift, trail } = demoWorld();
+  const opts = upgradeOptions(w, { kind: 'lift', id: lift.id });
+  assert.equal(opts[0].id, 'lift:quad');
+  assert.ok(buyUpgrade(w, { kind: 'lift', id: lift.id }, 'lift:quad').ok);
+  assert.ok(lift.closed);
+  assert.equal(lift.type, 'double');
+  // The next tier needs research.
+  const next = upgradeOptions(w, { kind: 'lift', id: lift.id });
+  assert.ok(next[0].locked);
+  assert.ok(buyUpgrade(w, { kind: 'trail', id: trail.id }, 'trail:widen').ok);
+  while (w.phase === 'running') w.update(0.25);
+  w.nextDay();
+  assert.equal(lift.type, 'quad');
+  assert.equal(lift.closed, false);
+  assert.ok(trail.wide && trail.width > 5);
+  assert.equal(trail.closed, false);
+});
+
+test('research unlocks upgrades and only one project runs at a time', () => {
+  const { w, lift } = demoWorld();
+  assert.ok(upgradeOptions(w, { kind: 'trail', id: [...w.trails.keys()][0] }).find((o) => o.id === 'trail:nets').locked);
+  assert.ok(startResearch(w, 'nets').ok);
+  assert.equal(startResearch(w, 'snowcats').ok, false);
+  assert.equal(startResearch(w, 'gondola').ok, false);
+  while (w.phase === 'running') w.update(0.25);
+  w.nextDay();
+  assert.ok(w.research.done.has('nets'));
+  assert.ok(!upgradeOptions(w, { kind: 'trail', id: [...w.trails.keys()][0] }).find((o) => o.id === 'trail:nets').locked);
+  assert.ok(lift);
+});
+
+test('regrading takes the edge off a steep trail', () => {
+  const { w, trail } = demoWorld();
+  w.research.done.add('earthworks');
+  const before = trail.maxSlope;
+  assert.ok(buyUpgrade(w, { kind: 'trail', id: trail.id }, 'trail:regrade').ok);
+  while (w.phase === 'running') w.update(0.25);
+  w.nextDay();
+  assert.equal(trail.regrade, 1);
+  assert.ok(trail.maxSlope <= before - 2.99);
+  assert.ok(trail.slopes.every((d) => d <= trail.maxSlope + 1e-9));
+});
+
+test('going broke triggers the one-time rescue loan, then game over', () => {
+  const { w } = demoWorld();
+  w.cash = -5000;
+  while (w.phase === 'running') w.update(0.25);
+  const loan = w.lastSummary.finance.loanEvent;
+  assert.ok(loan && loan.amount > 0);
+  assert.ok(w.cash > 0 && w.loan);
+  w.nextDay();
+  w.cash = -100000;
+  while (w.phase === 'running') w.update(0.25);
+  assert.ok(w.gameOver);
+});
+
+test('a higher ticket price draws fewer guests', () => {
+  const a = demoWorld().w;
+  const b = demoWorld().w;
+  b.ticketPrice = 120;
+  const usable = 1;
+  assert.ok(b._baseDemand(usable, 1) < a._baseDemand(usable, 1));
 });

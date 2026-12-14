@@ -1,0 +1,409 @@
+// Running the resort as a business: cash, the daily ledger, upgrades, research,
+// milestones, reputation and the rescue loan. Works on a World; no rendering here.
+
+import { LIFT_TYPES, difficultyForSlope } from './network.js';
+import {
+  DEFAULT_TICKET,
+  GROOMING,
+  LIFT_ECON,
+  LIFT_TIERS,
+  LOAN,
+  LODGE_TIERS,
+  MAX_REGRADE,
+  MILESTONES,
+  REGRADE_DEGREES,
+  RESEARCH,
+  STARTING_CASH,
+  WIDE_TRAIL_WIDTH,
+  liftBuildCost,
+  money,
+  netsCost,
+  regradeCost,
+  widenCost,
+} from './economy.js';
+
+export function initEconomy(world) {
+  world.cash = STARTING_CASH;
+  world.ticketPrice = DEFAULT_TICKET;
+  world.reputation = 2.5; // stars, 0..5
+  world.loan = null; // {remaining, perDay}
+  world.loanUsed = false;
+  world.gameOver = false;
+  world.research = { done: new Set(), active: null };
+  world.milestones = new Set();
+  world.lodge = { tier: 0, closed: false, pending: null };
+  world.totals = { levelUps: 0, visitors: 0 };
+  resetLedger(world);
+}
+
+export function resetLedger(world) {
+  world.ledger = {
+    tickets: 0,
+    food: 0,
+    building: 0,
+    upgrades: 0,
+    research: 0,
+    upkeep: 0,
+    grooming: 0,
+    loan: 0,
+    refunds: 0,
+  };
+}
+
+export function canAfford(world, amount) {
+  return world.cash >= amount;
+}
+
+/** Spend money now. Returns false (and spends nothing) if you can't afford it. */
+export function spend(world, amount, category) {
+  if (amount > world.cash) return false;
+  world.cash -= amount;
+  world.ledger[category] = (world.ledger[category] || 0) + amount;
+  return true;
+}
+
+export function earn(world, amount, category) {
+  world.cash += amount;
+  world.ledger[category] = (world.ledger[category] || 0) + amount;
+}
+
+export function stars(world) {
+  return Math.max(0, Math.min(5, world.reputation));
+}
+
+// ---------------------------------------------------------------- daily upkeep
+
+export function liftUpkeep(lift) {
+  return LIFT_ECON[lift.type].upkeep;
+}
+
+export function trailGroomingCost(trail) {
+  return GROOMING[trail.grooming].cost(trail.length);
+}
+
+export function dailyCosts(world) {
+  let upkeep = LODGE_TIERS[world.lodge.tier].upkeep;
+  for (const lift of world.lifts.values()) upkeep += liftUpkeep(lift);
+  let grooming = 0;
+  for (const trail of world.trails.values()) grooming += trailGroomingCost(trail);
+  const loan = world.loan ? Math.min(world.loan.perDay, world.loan.remaining) : 0;
+  return { upkeep, grooming, loan, total: upkeep + grooming + loan };
+}
+
+// ---------------------------------------------------------------- locks
+
+function hasResearch(world, id) {
+  return !id || world.research.done.has(id);
+}
+
+function researchName(id) {
+  return RESEARCH.find((r) => r.id === id)?.name || id;
+}
+
+function milestoneName(id) {
+  return MILESTONES.find((m) => m.id === id)?.name || id;
+}
+
+function lockReason({ research, milestone }, world) {
+  if (research && !hasResearch(world, research)) return `Needs research: ${researchName(research)}`;
+  if (milestone && !world.milestones.has(milestone)) return `Needs milestone: ${milestoneName(milestone)}`;
+  return null;
+}
+
+// ---------------------------------------------------------------- upgrades
+
+/**
+ * Upgrades available for a structure. Each option:
+ * {id, label, detail, cost, upkeep (extra per day), locked (reason or null), done}
+ */
+export function upgradeOptions(world, target) {
+  if (target.kind === 'lift') return liftOptions(world, world.lifts.get(target.id));
+  if (target.kind === 'trail') return trailOptions(world, world.trails.get(target.id));
+  if (target.kind === 'lodge') return lodgeOptions(world);
+  return [];
+}
+
+function liftOptions(world, lift) {
+  if (!lift) return [];
+  const idx = LIFT_TIERS.indexOf(lift.pending || lift.type);
+  const next = LIFT_TIERS[idx + 1];
+  if (!next) return [];
+  const econ = LIFT_ECON[next];
+  return [
+    {
+      id: `lift:${next}`,
+      label: `Upgrade to ${LIFT_TYPES[next].name}`,
+      detail: econ.blurb,
+      cost: Math.round((liftBuildCost(lift.length) * econ.upgradeFactor) / 100) * 100,
+      upkeep: econ.upkeep - LIFT_ECON[lift.pending || lift.type].upkeep,
+      locked: lift.pending ? 'Already upgrading overnight' : lockReason(econ, world),
+    },
+  ];
+}
+
+function trailOptions(world, trail) {
+  if (!trail) return [];
+  const opts = [];
+  const busy = trail.pending ? 'Closed for work until tomorrow' : null;
+  if (!trail.wide) {
+    const trees = world.countTreesForTrail(trail.path, WIDE_TRAIL_WIDTH);
+    opts.push({
+      id: 'trail:widen',
+      label: 'Widen the trail',
+      detail: 'More room to turn: less crowding on busy days.',
+      cost: widenCost(trail.length, trees),
+      upkeep: 0,
+      locked: busy,
+    });
+  }
+  if (!trail.nets) {
+    opts.push({
+      id: 'trail:nets',
+      label: 'Add safety nets',
+      detail: 'Fencing on the steep parts: far fewer injuries.',
+      cost: netsCost(trail.length),
+      upkeep: 0,
+      locked: busy || lockReason({ research: 'nets' }, world),
+    });
+  }
+  if ((trail.regrade || 0) < MAX_REGRADE) {
+    const after = difficultyForSlope(trail.rawMaxSlope - REGRADE_DEGREES * ((trail.regrade || 0) + 1));
+    opts.push({
+      id: 'trail:regrade',
+      label: 'Regrade the steepest pitch',
+      detail: `Earthworks take ${REGRADE_DEGREES}° off the steepest section${after < trail.difficulty ? ', making this an easier run' : ''}.`,
+      cost: regradeCost(trail.length),
+      upkeep: 0,
+      locked: busy || lockReason({ research: 'earthworks' }, world),
+    });
+  }
+  return opts;
+}
+
+function lodgeOptions(world) {
+  const next = LODGE_TIERS[world.lodge.tier + 1];
+  if (!next) return [];
+  return [
+    {
+      id: 'lodge:up',
+      label: `Upgrade to ${next.name}`,
+      detail: `${next.seats} lunch seats, guests spend more and leave happier.`,
+      cost: next.cost,
+      upkeep: next.upkeep - LODGE_TIERS[world.lodge.tier].upkeep,
+      locked: world.lodge.pending != null ? 'Already upgrading overnight' : lockReason(next, world),
+    },
+  ];
+}
+
+/** Buy an upgrade. The structure closes now and reopens upgraded tomorrow morning. */
+export function buyUpgrade(world, target, optionId) {
+  const opt = upgradeOptions(world, target).find((o) => o.id === optionId);
+  if (!opt) return { ok: false, error: 'That upgrade isn’t available.' };
+  if (opt.locked) return { ok: false, error: opt.locked };
+  if (!spend(world, opt.cost, 'upgrades')) return { ok: false, error: `You need ${money(opt.cost)} for this.` };
+
+  if (target.kind === 'lift') {
+    const lift = world.lifts.get(target.id);
+    lift.pending = optionId.split(':')[1];
+    lift.buildCost = (lift.buildCost || 0) + opt.cost;
+    world.closeLift(lift);
+    world.notify(`${lift.name} is closed for the rest of the day while it’s upgraded.`);
+  } else if (target.kind === 'trail') {
+    const trail = world.trails.get(target.id);
+    trail.pending = optionId.split(':')[1];
+    trail.buildCost = (trail.buildCost || 0) + opt.cost;
+    trail.closed = true;
+    world.notify(`${trail.name} is closed for the rest of the day for work.`);
+  } else if (target.kind === 'lodge') {
+    world.lodge.pending = world.lodge.tier + 1;
+    world.lodge.closed = true;
+    world.notify('The lodge is closed for the rest of the day while it’s upgraded.');
+  }
+  world.revision += 1;
+  return { ok: true };
+}
+
+/** Grooming is an operating choice, not construction: it changes right away. */
+export function setGrooming(world, trail, level) {
+  const g = GROOMING[level];
+  if (!g) return { ok: false };
+  const locked = lockReason(g, world);
+  if (locked) return { ok: false, error: locked };
+  trail.grooming = level;
+  world.revision += 1;
+  return { ok: true };
+}
+
+export function groomingLock(world, level) {
+  return lockReason(GROOMING[level], world);
+}
+
+/** Finish construction overnight. */
+function applyOvernight(world) {
+  for (const lift of world.lifts.values()) {
+    if (lift.pending) {
+      lift.type = lift.pending;
+      lift.pending = null;
+      const spec = LIFT_TYPES[lift.type];
+      lift.rideSeconds = lift.cableLength / spec.speed;
+      lift.capacityPerHour = Math.round((3600 * spec.speed * spec.seats) / spec.chairSpacing);
+      world.notify(`${lift.name} reopens as a ${spec.name}!`, 'good');
+    }
+    lift.closed = false;
+  }
+  for (const trail of world.trails.values()) {
+    if (trail.pending === 'widen') {
+      trail.wide = true;
+      trail.width = WIDE_TRAIL_WIDTH;
+      trail.bounds = null;
+    } else if (trail.pending === 'nets') {
+      trail.nets = true;
+    } else if (trail.pending === 'regrade') {
+      trail.regrade = (trail.regrade || 0) + 1;
+      world.applyRegrade(trail);
+    }
+    if (trail.pending) world.notify(`${trail.name} reopens, improved.`, 'good');
+    trail.pending = null;
+    trail.closed = false;
+  }
+  if (world.lodge.pending != null) {
+    world.lodge.tier = world.lodge.pending;
+    world.lodge.pending = null;
+    world.notify(`Your ${LODGE_TIERS[world.lodge.tier].name.toLowerCase()} is open!`, 'good');
+  }
+  world.lodge.closed = false;
+  world.refreshTrees();
+}
+
+// ---------------------------------------------------------------- research
+
+export function researchList(world) {
+  const active = world.research.active;
+  return RESEARCH.map((r) => {
+    let status = 'available';
+    let locked = null;
+    if (world.research.done.has(r.id)) status = 'done';
+    else if (active && active.id === r.id) status = 'active';
+    else {
+      const missing = (r.requires || []).find((id) => !world.research.done.has(id));
+      if (missing) locked = `Needs research: ${researchName(missing)}`;
+      else if (r.milestone && !world.milestones.has(r.milestone)) locked = `Needs milestone: ${milestoneName(r.milestone)}`;
+      else if (active) locked = 'Another project is in progress';
+    }
+    return { ...r, status, locked, daysLeft: status === 'active' ? active.daysLeft : r.days };
+  });
+}
+
+export function startResearch(world, id) {
+  const r = researchList(world).find((x) => x.id === id);
+  if (!r || r.status !== 'available') return { ok: false, error: 'That project isn’t available.' };
+  if (r.locked) return { ok: false, error: r.locked };
+  if (!spend(world, r.cost, 'research')) return { ok: false, error: `You need ${money(r.cost)} to start this.` };
+  world.research.active = { id, daysLeft: r.days };
+  return { ok: true };
+}
+
+function advanceResearch(world) {
+  const active = world.research.active;
+  if (!active) return null;
+  active.daysLeft -= 1;
+  if (active.daysLeft > 0) return null;
+  world.research.done.add(active.id);
+  world.research.active = null;
+  return RESEARCH.find((r) => r.id === active.id);
+}
+
+// ---------------------------------------------------------------- milestones
+
+/** Check milestones; returns the ones newly reached. */
+export function checkMilestones(world, summary) {
+  const reached = [];
+  const hit = (id, cond) => {
+    if (cond && !world.milestones.has(id)) {
+      world.milestones.add(id);
+      reached.push(MILESTONES.find((m) => m.id === id));
+    }
+  };
+  hit('first_lift', world.lifts.size > 0);
+  hit('first_trail', world.trails.size > 0);
+  const levels = new Set([...world.trails.values()].map((t) => t.difficulty));
+  hit('all_levels', levels.size === 4);
+  hit('levelups_25', world.totals.levelUps >= 25);
+  hit('stars_4', world.reputation >= 4);
+  if (summary) {
+    hit('profit_5k', summary.profit >= 5000);
+    hit('guests_100', summary.visitors >= 100);
+  }
+  return reached;
+}
+
+// ---------------------------------------------------------------- end of day
+
+/** Pay the day's bills, update reputation, research and milestones. Returns a finance report. */
+export function closeBooks(world) {
+  const s = world.stats;
+  const costs = dailyCosts(world);
+  world.cash -= costs.upkeep + costs.grooming + costs.loan;
+  world.ledger.upkeep += costs.upkeep;
+  world.ledger.grooming += costs.grooming;
+  world.ledger.loan += costs.loan;
+  if (world.loan) {
+    world.loan.remaining -= costs.loan;
+    if (world.loan.remaining <= 0.5) world.loan = null;
+  }
+
+  const L = world.ledger;
+  const income = L.tickets + L.food + L.refunds;
+  const spending = L.building + L.upgrades + L.research + L.upkeep + L.grooming + L.loan;
+  const operating = L.tickets + L.food - L.upkeep - L.grooming;
+
+  // Reputation follows the day's average mood (a happy 70 is about 3.5 stars).
+  const before = world.reputation;
+  if (s.moodCount) {
+    const target = (s.moodSum / s.moodCount / 100) * 5;
+    world.reputation = Math.max(0, Math.min(5, world.reputation * 0.65 + target * 0.35));
+  }
+
+  world.totals.levelUps += s.levelUps;
+  world.totals.visitors += s.visitors;
+
+  const finishedResearch = advanceResearch(world);
+
+  // Bankruptcy and the one-time rescue loan.
+  let loanEvent = null;
+  if (world.cash < 0) {
+    if (!world.loanUsed) {
+      const amount = Math.round((-world.cash + LOAN.cushion) / 1000) * 1000;
+      const owed = Math.round(amount * (1 + LOAN.interest));
+      world.cash += amount;
+      world.loan = { remaining: owed, perDay: Math.ceil(owed / LOAN.days) };
+      world.loanUsed = true;
+      loanEvent = { amount, owed, perDay: world.loan.perDay, days: LOAN.days };
+    } else {
+      world.gameOver = true;
+    }
+  }
+
+  const report = {
+    ledger: { ...L },
+    income,
+    spending,
+    operating,
+    profit: income - spending,
+    cash: world.cash,
+    reputationBefore: before,
+    reputation: world.reputation,
+    finishedResearch,
+    loanEvent,
+    gameOver: world.gameOver,
+  };
+  report.milestones = checkMilestones(world, { profit: operating, visitors: s.visitors });
+  return report;
+}
+
+export function startNewDay(world) {
+  applyOvernight(world);
+  resetLedger(world);
+}
+
+export { applyOvernight };

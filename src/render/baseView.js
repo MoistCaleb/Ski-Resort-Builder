@@ -8,36 +8,11 @@ export function buildBase(terrain) {
   const group = new THREE.Group();
   const { lodge, parking } = terrain.base;
 
-  // Lodge: timber walls, a steep snowy roof, chimney and warm windows.
-  const lodgeGroup = new THREE.Group();
-  const walls = new THREE.Mesh(new THREE.BoxGeometry(8, 3.4, 5.5), lambert('#9c6a45'));
-  walls.position.y = 1.7;
-  const roofShape = new THREE.Shape();
-  roofShape.moveTo(-4.8, 0);
-  roofShape.lineTo(0, 3.4);
-  roofShape.lineTo(4.8, 0);
-  roofShape.lineTo(-4.8, 0);
-  const roofGeo = new THREE.ExtrudeGeometry(roofShape, { depth: 6.4, bevelEnabled: false }).translate(0, 3.4, -3.2);
-  const roof = new THREE.Mesh(roofGeo, lambert('#7a3b2e'));
-  const snowGeo = new THREE.ExtrudeGeometry(roofShape, { depth: 6.6, bevelEnabled: false })
-    .scale(0.98, 0.35, 1)
-    .translate(0, 3.4 + 3.4 * 0.67, -3.3);
-  const snow = new THREE.Mesh(snowGeo, lambert('#f4f7fc'));
-  const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.8, 2.4, 0.8), lambert('#6d6a75'));
-  chimney.position.set(2.2, 5.6, -1);
-  lodgeGroup.add(walls, roof, snow, chimney);
-  const windowMat = new THREE.MeshBasicMaterial({ color: '#ffd98a' });
-  for (const x of [-2.6, 0, 2.6]) {
-    const w = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.1), windowMat);
-    w.position.set(x, 1.9, 2.76);
-    lodgeGroup.add(w);
-  }
-  const door = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.9), lambert('#5a3a26'));
-  door.position.set(1.3, 0.95, 2.77);
-  lodgeGroup.add(door);
+  const lodgeGroup = buildLodge(0);
   lodgeGroup.position.set(lodge.x, lodge.y, lodge.z);
-  lodgeGroup.rotation.y = Math.PI / 4;
   group.add(lodgeGroup);
+  group.userData.lodge = lodgeGroup;
+  group.userData.lodgeTier = 0;
 
   // Parking lot with a few cars.
   const lot = new THREE.Mesh(new THREE.BoxGeometry(14, 0.12, 10), lambert('#8f939c'));
@@ -69,8 +44,113 @@ export function buildBase(terrain) {
       o.receiveShadow = true;
     }
   });
-  group.userData.windows = windowMat;
   return group;
+}
+
+/** Swap the lodge model when it's upgraded. */
+export function setLodgeTier(base, tier) {
+  if (base.userData.lodgeTier === tier) return;
+  const old = base.userData.lodge;
+  const next = buildLodge(tier);
+  next.position.copy(old.position);
+  base.remove(old);
+  old.traverse((o) => o.geometry?.dispose());
+  base.add(next);
+  base.userData.lodge = next;
+  base.userData.lodgeTier = tier;
+}
+
+const windowMat = new THREE.MeshBasicMaterial({ color: '#ffd98a' });
+
+/** One timber building with a steep snowy roof. w: width, d: depth, h: wall height. */
+function cabin(w, d, h, roofColor) {
+  const g = new THREE.Group();
+  const walls = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), lambert('#9c6a45'));
+  walls.position.y = h / 2;
+  const rw = w / 2 + 0.8;
+  const rh = Math.min(3.4, w * 0.42);
+  const roofShape = new THREE.Shape();
+  roofShape.moveTo(-rw, 0);
+  roofShape.lineTo(0, rh);
+  roofShape.lineTo(rw, 0);
+  roofShape.lineTo(-rw, 0);
+  const roof = new THREE.Mesh(
+    new THREE.ExtrudeGeometry(roofShape, { depth: d + 0.9, bevelEnabled: false }).translate(0, h, -(d + 0.9) / 2),
+    lambert(roofColor),
+  );
+  const snow = new THREE.Mesh(
+    new THREE.ExtrudeGeometry(roofShape, { depth: d + 1.1, bevelEnabled: false })
+      .scale(0.98, 0.35, 1)
+      .translate(0, h + rh * 0.67, -(d + 1.1) / 2),
+    lambert('#f4f7fc'),
+  );
+  g.add(walls, roof, snow);
+  const count = Math.max(1, Math.round(w / 2.6));
+  for (let k = 0; k < count; k++) {
+    const x = -w / 2 + (w / count) * (k + 0.5);
+    const win = new THREE.Mesh(new THREE.PlaneGeometry(Math.min(1.2, w / count - 0.5), 1.1), windowMat);
+    win.position.set(x, Math.min(1.9, h * 0.56), d / 2 + 0.01);
+    g.add(win);
+  }
+  return g;
+}
+
+/** Warming hut, lodge, or grand lodge. */
+export function buildLodge(tier) {
+  const g = new THREE.Group();
+  if (tier === 0) {
+    const hut = cabin(4.6, 3.8, 2.4, '#7a3b2e');
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.6, 0.6), lambert('#6d6a75'));
+    chimney.position.set(1.2, 3.6, -0.6);
+    const door = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 1.6), lambert('#5a3a26'));
+    door.position.set(1.4, 0.8, 1.92);
+    // A couple of picnic benches outside.
+    for (const x of [-1.6, 0.6]) {
+      const bench = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.5, 0.7), lambert('#7d5a3c'));
+      bench.position.set(x, 0.25, 3.6);
+      g.add(bench);
+    }
+    g.add(hut, chimney, door);
+  } else if (tier === 1) {
+    const main = cabin(8, 5.5, 3.4, '#7a3b2e');
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.8, 2.4, 0.8), lambert('#6d6a75'));
+    chimney.position.set(2.2, 5.6, -1);
+    const door = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.9), lambert('#5a3a26'));
+    door.position.set(1.3, 0.95, 2.77);
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(8.4, 0.3, 2.2), lambert('#8a6442'));
+    deck.position.set(0, 0.15, 3.9);
+    g.add(main, chimney, door, deck);
+  } else {
+    const main = cabin(11, 6.5, 4.6, '#5e2f4a');
+    const left = cabin(5, 5, 3.2, '#5e2f4a');
+    left.position.set(-7.2, 0, 0.8);
+    const right = cabin(5, 5, 3.2, '#5e2f4a');
+    right.position.set(7.2, 0, 0.8);
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(1.6, 9.5, 1.6), lambert('#9c6a45'));
+    tower.position.set(0, 4.75, -1.2);
+    const spire = new THREE.Mesh(new THREE.ConeGeometry(1.4, 2.4, 4), lambert('#5e2f4a'));
+    spire.position.set(0, 10.7, -1.2);
+    spire.rotation.y = Math.PI / 4;
+    const door = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 2.4), lambert('#5a3a26'));
+    door.position.set(0, 1.2, 3.27);
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(12, 0.3, 2.8), lambert('#8a6442'));
+    deck.position.set(0, 0.15, 4.7);
+    for (const x of [-4, 4]) {
+      const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.8, 2.4, 0.8), lambert('#6d6a75'));
+      chimney.position.set(x, 7.2, -1.5);
+      g.add(chimney);
+    }
+    g.add(main, left, right, tower, spire, door, deck);
+  g.scale.setScalar(0.85);
+  }
+  g.rotation.y = Math.PI / 4;
+  g.traverse((o) => {
+    if (o.isMesh) {
+      o.castShadow = true;
+      o.receiveShadow = true;
+    }
+  });
+  return g;
 }
 
 export class Snowfall {

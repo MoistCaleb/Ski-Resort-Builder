@@ -2,7 +2,7 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { DIFFICULTIES, TRAIL_WIDTH, cablePoint, difficultyForSlope } from '../sim/network.js';
+import { DIFFICULTIES, LIFT_TYPES, cablePoint, difficultyForSlope } from '../sim/network.js';
 import { colored } from './terrainView.js';
 
 const SNOW = new THREE.Color('#ffffff');
@@ -102,18 +102,93 @@ function stationMesh(color) {
   return g;
 }
 
-const CHAIR_GEO = (() => {
+function chairGeometry(width, color) {
   const hanger = new THREE.BoxGeometry(0.08, 1.15, 0.08).translate(0, 0.6, 0);
-  const seat = new THREE.BoxGeometry(1.3, 0.1, 0.55).translate(0, 0, 0.05);
-  const back = new THREE.BoxGeometry(1.3, 0.55, 0.08).translate(0, 0.28, -0.22);
-  const bar = new THREE.BoxGeometry(1.3, 0.06, 0.06).translate(0, 0.45, 0.32);
+  const seat = new THREE.BoxGeometry(width, 0.1, 0.55).translate(0, 0, 0.05);
+  const back = new THREE.BoxGeometry(width, 0.55, 0.08).translate(0, 0.28, -0.22);
+  const bar = new THREE.BoxGeometry(width, 0.06, 0.06).translate(0, 0.45, 0.32);
   return mergeGeometries([
     colored(hanger, '#3b3f4a'),
-    colored(seat, '#d94f3d'),
-    colored(back, '#d94f3d'),
+    colored(seat, color),
+    colored(back, color),
     colored(bar, '#3b3f4a'),
   ]);
-})();
+}
+
+function cabinGeometry() {
+  const hanger = new THREE.BoxGeometry(0.1, 1.0, 0.1).translate(0, 1.45, 0);
+  const grip = new THREE.BoxGeometry(0.5, 0.15, 0.15).translate(0, 1.95, 0);
+  const body = new THREE.BoxGeometry(1.7, 1.1, 1.5).translate(0, 0.3, 0);
+  const glass = new THREE.BoxGeometry(1.74, 0.45, 1.54).translate(0, 0.55, 0);
+  const roof = new THREE.BoxGeometry(1.5, 0.15, 1.3).translate(0, 0.92, 0);
+  return mergeGeometries([
+    colored(hanger, '#3b3f4a'),
+    colored(grip, '#3b3f4a'),
+    colored(body, '#33457a'),
+    colored(glass, '#cfe3f2'),
+    colored(roof, '#f4f7fc'),
+  ]).translate(0, -0.6, 0);
+}
+
+const CARRIER_GEO = {
+  double: chairGeometry(1.3, '#d94f3d'),
+  quad: chairGeometry(2.4, '#2f8f9d'),
+  hsquad: chairGeometry(2.4, '#e0a42c'),
+  gondola: cabinGeometry(),
+};
+
+/** Orange cones: a structure closed for work. */
+function conesMesh() {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshLambertMaterial({ color: '#f07a2a', flatShading: true });
+  const band = new THREE.MeshLambertMaterial({ color: '#ffffff', flatShading: true });
+  for (const x of [-0.9, 0.9]) {
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.95, 8), mat);
+    cone.position.set(x, 0.48, 0);
+    const stripe = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.25, 0.14, 8), band);
+    stripe.position.set(x, 0.55, 0);
+    g.add(cone, stripe);
+  }
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.16, 0.08), mat);
+  bar.position.y = 0.7;
+  g.add(bar);
+  return g;
+}
+
+/** Orange safety fencing along both edges of a trail's steeper sections. */
+function netsGeometry(terrain, trail) {
+  const positions = [];
+  const indices = [];
+  const half = trail.width / 2 + 0.2;
+  const path = trail.path;
+  for (const side of [-1, 1]) {
+    let prev = null;
+    for (let i = 0; i < path.length; i++) {
+      const steep = (trail.slopes[i] || 0) > 18;
+      if (!steep) {
+        prev = null;
+        continue;
+      }
+      const a = path[Math.max(0, i - 1)];
+      const b = path[Math.min(path.length - 1, i + 1)];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const x = path[i].x + (-dz / len) * half * side;
+      const z = path[i].z + (dx / len) * half * side;
+      const y = terrain.heightAt(x, z);
+      const base = positions.length / 3;
+      positions.push(x, y + 0.15, z, x, y + 0.95, z);
+      if (prev !== null) indices.push(prev, base, prev + 1, prev + 1, base, base + 1);
+      prev = base;
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
 
 export class NetworkView {
   constructor(world, scene) {
@@ -121,11 +196,16 @@ export class NetworkView {
     this.group = new THREE.Group();
     scene.add(this.group);
     this.revision = -1;
-    this.chairs = new THREE.InstancedMesh(CHAIR_GEO, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }), 3000);
-    this.chairs.count = 0;
-    this.chairs.frustumCulled = false;
-    this.chairs.castShadow = true;
-    scene.add(this.chairs);
+    const chairMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    this.carriers = {};
+    for (const [type, geo] of Object.entries(CARRIER_GEO)) {
+      const mesh = new THREE.InstancedMesh(geo, chairMat, 1500);
+      mesh.count = 0;
+      mesh.frustumCulled = false;
+      mesh.castShadow = true;
+      scene.add(mesh);
+      this.carriers[type] = mesh;
+    }
     this.highlight = new THREE.Group();
     scene.add(this.highlight);
     this._m = new THREE.Matrix4();
@@ -152,46 +232,72 @@ export class NetworkView {
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -4,
     });
+    const netMat = new THREE.MeshLambertMaterial({ color: '#f07a2a', transparent: true, opacity: 0.75, side: THREE.DoubleSide });
     for (const trail of world.trails.values()) {
-      const tint = difficultyTint(trail.difficulty);
+      let tint = difficultyTint(trail.difficulty);
+      // Ungroomed snow looks washed out; nightly grooming gives a crisp corduroy color.
+      if (trail.grooming === 0) tint = tint.clone().lerp(SNOW, 0.45);
+      if (trail.grooming === 2) tint = tint.clone().lerp(new THREE.Color(DIFFICULTIES[trail.difficulty].color), 0.12);
       const colors = trail.path.map(() => tint);
-      const mesh = new THREE.Mesh(ribbonGeometry(terrain, trail.path, TRAIL_WIDTH, 0.12, colors, true), trailMat);
+      const mesh = new THREE.Mesh(ribbonGeometry(terrain, trail.path, trail.width, 0.12, colors, true), trailMat);
       mesh.renderOrder = 1;
       mesh.receiveShadow = true;
       this.group.add(mesh);
+      if (trail.nets) {
+        const nets = new THREE.Mesh(netsGeometry(terrain, trail), netMat);
+        nets.renderOrder = 2;
+        this.group.add(nets);
+      }
       // Sign a little way down from the start, beside the trail.
       const p = trail.path[Math.min(trail.path.length - 1, 4)];
       const q = trail.path[Math.min(trail.path.length - 1, 5)];
       const dx = q.x - p.x;
       const dz = q.z - p.z;
       const len = Math.hypot(dx, dz) || 1;
-      const sx = p.x + (-dz / len) * (TRAIL_WIDTH / 2 + 0.6);
-      const sz = p.z + (dx / len) * (TRAIL_WIDTH / 2 + 0.6);
+      const sx = p.x + (-dz / len) * (trail.width / 2 + 0.6);
+      const sz = p.z + (dx / len) * (trail.width / 2 + 0.6);
       const sign = signMesh(trail.difficulty);
       sign.position.set(sx, terrain.heightAt(sx, sz), sz);
       this.group.add(sign);
+      if (trail.closed) {
+        const c = trail.path[Math.min(trail.path.length - 1, 2)];
+        const cones = conesMesh();
+        cones.position.set(c.x, terrain.heightAt(c.x, c.z), c.z);
+        cones.rotation.y = Math.atan2(dx, dz);
+        this.group.add(cones);
+      }
     }
 
     const cableMat = new THREE.LineBasicMaterial({ color: '#2b2d35' });
     const towerMat = new THREE.MeshLambertMaterial({ color: '#5b6270', flatShading: true });
     for (const lift of world.lifts.values()) {
       const yaw = Math.atan2(lift.dirX, lift.dirZ);
-      const bottom = stationMesh('#c4473a');
+      const spec = LIFT_TYPES[lift.type];
+      const gauge = spec.gauge;
+      const bottom = stationMesh(spec.color);
+      bottom.scale.set(gauge / 1.8 * 0.8 + 0.2, 1, 1);
       bottom.position.set(lift.bottom.x, lift.bottom.y, lift.bottom.z);
       bottom.rotation.y = yaw;
-      const top = stationMesh('#c4473a');
+      if (lift.closed) {
+        const cones = conesMesh();
+        cones.position.set(lift.bottom.x - lift.dirX * 3, lift.bottom.y, lift.bottom.z - lift.dirZ * 3);
+        cones.rotation.y = yaw;
+        this.group.add(cones);
+      }
+      const top = stationMesh(spec.color);
+      top.scale.copy(bottom.scale);
       top.position.set(lift.top.x, lift.top.y, lift.top.z);
       top.rotation.y = yaw;
       this.group.add(bottom, top);
       for (const t of lift.towers.slice(1, -1)) {
         const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, t.height + 0.4, 6), towerMat);
         pole.position.set(t.x, t.ground + (t.height + 0.4) / 2 - 0.4, t.z);
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.16, 0.2), towerMat);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(gauge + 0.6, 0.16, 0.2), towerMat);
         arm.position.set(t.x, t.y, t.z);
         arm.rotation.y = yaw;
         this.group.add(pole, arm);
       }
-      for (const side of [0.9, -0.9]) {
+      for (const side of [gauge / 2, -gauge / 2]) {
         const pts = [];
         const n = Math.max(8, Math.ceil(lift.length));
         for (let k = 0; k <= n; k++) {
@@ -212,18 +318,22 @@ export class NetworkView {
 
   update() {
     if (this.revision !== this.world.revision) this.rebuild();
-    let n = 0;
+    const counts = {};
+    for (const type in this.carriers) counts[type] = 0;
     for (const lift of this.world.lifts.values()) {
-      for (let k = 0; k < lift.chairs.length && n < this.chairs.instanceMatrix.count; k++) {
+      const mesh = this.carriers[lift.type];
+      for (let k = 0; k < lift.chairs.length && counts[lift.type] < mesh.instanceMatrix.count; k++) {
         const c = this.world.chairPosition(lift, k);
         this._q.setFromAxisAngle(this._up, c.heading);
         this._p.set(c.x, c.y, c.z);
         this._m.compose(this._p, this._q, this._s);
-        this.chairs.setMatrixAt(n++, this._m);
+        mesh.setMatrixAt(counts[lift.type]++, this._m);
       }
     }
-    this.chairs.count = n;
-    this.chairs.instanceMatrix.needsUpdate = true;
+    for (const type in this.carriers) {
+      this.carriers[type].count = counts[type];
+      this.carriers[type].instanceMatrix.needsUpdate = true;
+    }
   }
 
   /** Outline a selected trail or lift. */
@@ -246,7 +356,7 @@ export class NetworkView {
           const dx = b.x - a.x;
           const dz = b.z - a.z;
           const len = Math.hypot(dx, dz) || 1;
-          return { x: p.x + (-dz / len) * off * (TRAIL_WIDTH / 2), z: p.z + (dx / len) * off * (TRAIL_WIDTH / 2) };
+          return { x: p.x + (-dz / len) * off * (trail.width / 2), z: p.z + (dx / len) * off * (trail.width / 2) };
         });
         const m = new THREE.Mesh(ribbonGeometry(terrain, edge, 0.45, 0.3, edge.map(() => c)), mat);
         m.renderOrder = 5;

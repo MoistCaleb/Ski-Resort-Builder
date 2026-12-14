@@ -13,6 +13,7 @@ const ICONS = {
   people:
     '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3" fill="currentColor"/><circle cx="17" cy="9" r="2.4" fill="currentColor" opacity=".7"/><path d="M3 20c0-4 3-6 6-6s6 2 6 6zM14 20c0-3 1.5-4.6 3-4.6S21 17 21 20z" fill="currentColor"/></svg>',
   menu: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  coin: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="currentColor"/><path d="M14.8 9.2c-.5-.9-1.5-1.4-2.8-1.4-1.6 0-2.7.8-2.7 2 0 2.8 5.6 1.4 5.6 4.3 0 1.2-1.2 2.1-2.9 2.1-1.4 0-2.5-.6-3-1.6M12 6.2v1.6M12 16.2v1.6" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>',
   sun: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
 };
 
@@ -36,8 +37,11 @@ export class Hud {
     const top = el('div', 'topbar');
     this.clock = el('div', 'pill clock', '');
     this.people = el('div', 'pill people', '');
+    this.moneyBtn = el('button', 'pill money', '');
+    this.moneyBtn.setAttribute('aria-label', 'Resort finances, research and goals');
+    this.moneyBtn.addEventListener('click', () => this.h.openResort());
     const left = el('div', 'top-left');
-    left.append(this.clock, this.people);
+    left.append(this.clock, this.moneyBtn, this.people);
     const speeds = el('div', 'pill speeds');
     this.speedButtons = [0, 1, 2, 3].map((s) => {
       const b = el('button', 'speed', s === 0 ? ICONS.pause : `${s}×`);
@@ -72,6 +76,12 @@ export class Hud {
 
     this.modal = el('div', 'modal hidden');
     root.append(top, this.hint, this.toastEl, this.card, tools, this.modal);
+
+    // Buttons inside cards and panels carry data-act; one listener handles them all.
+    root.addEventListener('click', (e) => {
+      const t = e.target.closest('[data-act]');
+      if (t && root.contains(t) && !t.disabled) this.h.action(t.dataset.act, t.dataset, t);
+    });
   }
 
   setMode(mode) {
@@ -84,6 +94,9 @@ export class Hud {
   }
 
   toast(text, kind = 'info', ms = 2600) {
+    // Sit just under the top bar, however many rows it wrapped into.
+    const bar = this.root.querySelector('.topbar');
+    if (bar) this.toastEl.style.top = `${bar.getBoundingClientRect().bottom + 8}px`;
     this.toastEl.textContent = text;
     this.toastEl.className = `toast show ${kind}`;
     clearTimeout(this._toastTimer);
@@ -96,6 +109,10 @@ export class Hud {
       evening ? '<em>closed</em>' : world.liftsOpen ? '' : '<em>opens 9 AM</em>'
     }`;
     this.people.innerHTML = `${ICONS.people}<b>${world.skiers.size}</b><span>on the mountain</span>`;
+    const cash = Math.round(world.cash);
+    const money = `${cash < 0 ? '-' : ''}$${Math.abs(cash).toLocaleString('en-US')}`;
+    const html = `${ICONS.coin}<b class="${cash < 0 ? 'neg' : ''}">${money}</b><span class="stars">★ ${world.reputation.toFixed(1)}</span>`;
+    if (this.moneyBtn.innerHTML !== html) this.moneyBtn.innerHTML = html;
     this.speedButtons.forEach((b, s) => b.classList.toggle('active', world.speed === s));
   }
 
@@ -103,7 +120,7 @@ export class Hud {
    * Show the bottom card. body: HTML string (already escaped).
    * buttons: [{label, kind: 'primary'|'danger'|'ghost', onClick}]
    */
-  showCard(body, buttons = [], { closable = true } = {}) {
+  showCard(body, buttons = [], { closable = true, actions = '' } = {}) {
     this.card.innerHTML = '';
     if (closable) {
       const close = el('button', 'card-close', '×');
@@ -113,6 +130,9 @@ export class Hud {
     }
     this.cardBody = el('div', 'card-body', body);
     this.card.append(this.cardBody);
+    // Actions don't refresh with the live stats, so a button can't vanish under a finger.
+    this.cardActions = el('div', 'card-actions', actions);
+    this.card.append(this.cardActions);
     if (buttons.length) {
       const row = el('div', 'card-buttons');
       for (const btn of buttons) {
@@ -130,6 +150,10 @@ export class Hud {
     if (this.cardBody && this.cardBody.innerHTML !== body) this.cardBody.innerHTML = body;
   }
 
+  setCardActions(html) {
+    if (this.cardActions) this.cardActions.innerHTML = html;
+  }
+
   hideCard() {
     this.card.classList.add('hidden');
     document.body.classList.remove('card-open');
@@ -140,9 +164,9 @@ export class Hud {
     return !this.card.classList.contains('hidden');
   }
 
-  showModal(html, buttons) {
+  showModal(html, buttons, cls = '') {
     this.modal.innerHTML = '';
-    const box = el('div', 'modal-box', html);
+    const box = el('div', `modal-box ${cls}`, html);
     const row = el('div', 'card-buttons');
     for (const btn of buttons) {
       const b = el('button', `btn ${btn.kind || 'ghost'}`, esc(btn.label));
@@ -152,6 +176,17 @@ export class Hud {
     box.append(row);
     this.modal.append(box);
     this.modal.classList.remove('hidden');
+  }
+
+  /** Replace the modal's content (keeps its buttons). */
+  updateModal(html) {
+    const box = this.modal.querySelector('.modal-box');
+    const row = box?.querySelector(':scope > .card-buttons');
+    if (!box) return;
+    const top = box.scrollTop;
+    box.innerHTML = html;
+    if (row) box.append(row);
+    box.scrollTop = top;
   }
 
   hideModal() {

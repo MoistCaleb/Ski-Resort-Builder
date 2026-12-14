@@ -17,6 +17,8 @@ const SNAP_TRAIL = 3.2;
 
 export const LIFT_TYPES = {
   double: {
+    gauge: 1.8, // distance between the up and down cables
+    color: '#c4473a',
     name: 'Double chair',
     seats: 2,
     speed: 2.6, // world units per second
@@ -26,6 +28,46 @@ export const LIFT_TYPES = {
     minClearance: 2,
     minLength: 12,
     maxLength: 190,
+  },
+  quad: {
+    gauge: 2.8, // distance between the up and down cables
+    color: '#2f8f9d',
+    name: 'Quad chair',
+    seats: 4,
+    speed: 2.6,
+    chairSpacing: 5,
+    towerSpacing: 13,
+    towerHeight: 4.5,
+    minClearance: 2,
+    minLength: 12,
+    maxLength: 190,
+  },
+  hsquad: {
+    gauge: 2.8, // distance between the up and down cables
+    color: '#e0a42c',
+    name: 'High-speed quad',
+    seats: 4,
+    speed: 4.4,
+    chairSpacing: 6,
+    towerSpacing: 13,
+    towerHeight: 4.5,
+    minClearance: 2,
+    minLength: 12,
+    maxLength: 190,
+  },
+  gondola: {
+    gauge: 3.2, // distance between the up and down cables
+    color: '#33457a',
+    name: 'Gondola',
+    seats: 8,
+    speed: 4.6,
+    chairSpacing: 9,
+    towerSpacing: 13,
+    towerHeight: 4.5,
+    minClearance: 2,
+    minLength: 12,
+    maxLength: 190,
+    enclosed: true,
   },
 };
 

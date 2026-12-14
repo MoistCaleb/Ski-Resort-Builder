@@ -10,6 +10,7 @@ import {
   buildPath,
   cablePoint,
   closestOnPath,
+  difficultyForSlope,
   localSlopes,
   planLift,
   rateTrail,
@@ -18,6 +19,17 @@ import {
 } from './network.js';
 import { makeGuest, skillLevelIndex } from './guests.js';
 import { updateSkier, placeAtBase } from './skier.js';
+import {
+  LIFT_ECON,
+  REMOVE_REFUND,
+  fairPrice,
+  liftBuildCost,
+  money,
+  priceDemand,
+  reputationDemand,
+  trailBuildCost,
+} from './economy.js';
+import { checkMilestones, closeBooks, earn, initEconomy, spend, startNewDay } from './business.js';
 
 import { DAY_END, DAY_START, LIFTS_CLOSE, LIFTS_OPEN, MINUTES_PER_SECOND } from './clock.js';
 
@@ -39,6 +51,7 @@ export class World {
     this.phase = 'running'; // 'running' | 'summary'
     this.revision = 0; // bumps whenever lifts/trails change, so views can rebuild
     this.events = []; // short messages for the UI
+    initEconomy(this);
     this._clearTrees();
     this._recomputeNetwork();
     this._startDay();
@@ -73,6 +86,7 @@ export class World {
     }
 
     for (const lift of this.lifts.values()) this._updateLift(lift, dt);
+    this._updateCrowding();
     for (const skier of this.skiers.values()) updateSkier(this, skier, dt, dMin);
     for (const [id, skier] of this.skiers) if (skier.state === 'gone') this._removeSkier(id);
 
@@ -84,8 +98,21 @@ export class World {
     }
   }
 
-  notify(text) {
-    this.events.push({ text, minutes: this.minutes, day: this.day });
+  /** Skiers per 100 square units of each trail; above CROWDED (skier.js) it feels busy. */
+  _updateCrowding() {
+    for (const t of this.trails.values()) t.skiing = 0;
+    for (const s of this.skiers.values()) {
+      if (s.state !== 'skiing' && s.state !== 'fallen') continue;
+      const t = this.trails.get(s.trailId);
+      if (t) t.skiing += 1;
+    }
+    for (const t of this.trails.values()) t.crowd = (t.skiing * 100) / Math.max(40, t.length * t.width);
+  }
+
+  /** kind: 'info' (log only), 'good' or 'milestone' (worth a toast). */
+  notify(text, kind = 'info') {
+    this.eventSeq = (this.eventSeq || 0) + 1;
+    this.events.push({ seq: this.eventSeq, text, kind, minutes: this.minutes, day: this.day });
     if (this.events.length > 30) this.events.shift();
   }
 
@@ -115,8 +142,7 @@ export class World {
     const rng = this.rng;
     const usable = this.baseLifts().filter((l) => this.liftTopOptions(l.id).length > 0).length;
     const trails = this.trails.size;
-    let count = usable === 0 ? 6 : Math.round(18 + 26 * usable + 5 * trails);
-    count = Math.min(260, count);
+    let count = usable === 0 ? 6 : this._baseDemand(usable, trails);
     count = Math.round(count * rng.range(0.85, 1.15));
 
     // Returning guests first: happier guests are more likely to come back.
@@ -139,21 +165,33 @@ export class World {
       .sort((a, b) => a.time - b.time);
   }
 
+  /** How many guests the resort draws: size of the mountain × reputation × ticket price. */
+  _baseDemand(usable, trails) {
+    const size = Math.min(260, 18 + 26 * usable + 5 * trails);
+    return Math.round(size * reputationDemand(this.reputation) * priceDemand(this.ticketPrice, this.reputation));
+  }
+
   _endDay() {
     this.phase = 'summary';
     const s = this.stats;
+    const finance = closeBooks(this);
+    for (const m of finance.milestones) this.notify(`Milestone reached: ${m.name}!`, 'milestone');
     this.lastSummary = {
       day: this.day,
       ...s,
       avgMood: s.moodCount ? Math.round(s.moodSum / s.moodCount) : null,
+      finance,
     };
   }
 
   /** Called by the UI after the day summary. */
   nextDay() {
+    if (this.gameOver) return;
     this.day += 1;
     this.skiers.clear();
+    startNewDay(this);
     for (const lift of this.lifts.values()) this._resetLiftRuntime(lift);
+    this._recomputeNetwork();
     this._startDay();
   }
 
@@ -184,6 +222,14 @@ export class World {
       pose: 'walk',
       speed: 0,
     };
+    // Everyone buys a lift ticket. A good deal cheers them up; a steep price stings.
+    earn(this, this.ticketPrice, 'tickets');
+    const fair = fairPrice(this.reputation);
+    const deal = (fair - this.ticketPrice) / fair;
+    skier.mood += Math.max(-15, Math.min(8, deal * 25));
+    skier.paid = this.ticketPrice;
+    if (deal < -0.25) skier.thoughts.push(`${money(this.ticketPrice)} for a lift ticket? Pricey.`);
+    else if (deal > 0.2) skier.thoughts.push('What a bargain of a lift ticket!');
     guest.visits += 1;
     if (guest.visits === 1) this.stats.newGuests += 1;
     else this.stats.returning += 1;
@@ -207,19 +253,48 @@ export class World {
   // ---------------------------------------------------------------- lifts
 
   planLift(a, b) {
-    return planLift(this.terrain, a, b);
+    const plan = planLift(this.terrain, a, b);
+    if (plan.ok) {
+      plan.cost = liftBuildCost(plan.lift.length);
+      plan.upkeep = LIFT_ECON[plan.lift.type].upkeep;
+    }
+    return plan;
   }
 
   addLift(a, b) {
     const plan = this.planLift(a, b);
     if (!plan.ok) return plan;
+    if (!spend(this, plan.cost, 'building')) {
+      return { ok: false, code: 'money', error: `You need ${money(plan.cost)} to build this lift.` };
+    }
     const id = this.nextId++;
-    const lift = { id, name: `Lift ${this._countName(this.lifts)}`, ...plan.lift };
+    const lift = { id, name: `Lift ${this._countName(this.lifts)}`, ...plan.lift, buildCost: plan.cost, closed: false, pending: null };
     this._resetLiftRuntime(lift);
     this.lifts.set(id, lift);
     this._clearTrees();
     this._recomputeNetwork();
+    this._checkMilestones();
     return { ok: true, lift };
+  }
+
+  /** Close a lift for the rest of the day: no more boarding, the line walks away. */
+  closeLift(lift) {
+    lift.closed = true;
+    for (const sid of lift.queue) {
+      const skier = this.skiers.get(sid);
+      if (skier) skier.liftClosed = true;
+    }
+    lift.queue = [];
+  }
+
+  /** A guest bought lunch. */
+  cashFood(amount) {
+    this.stats.lunches = (this.stats.lunches || 0) + 1;
+    earn(this, amount, 'food');
+  }
+
+  _checkMilestones() {
+    for (const m of checkMilestones(this)) this.notify(`Milestone reached: ${m.name}!`, 'milestone');
   }
 
   _resetLiftRuntime(lift) {
@@ -251,7 +326,8 @@ export class World {
   chairPosition(lift, k) {
     const { up, f } = this.chairInfo(lift, k);
     const c = cablePoint(lift, f);
-    const side = up ? 0.9 : -0.9;
+    const half = LIFT_TYPES[lift.type].gauge / 2;
+    const side = up ? half : -half;
     // Perpendicular to the lift line.
     const px = -lift.dirZ * side;
     const pz = lift.dirX * side;
@@ -274,7 +350,7 @@ export class World {
         }
         lift.chairs[k] = [];
       }
-      if (wrapped && this.liftsOpen && lift.queue.length) {
+      if (wrapped && this.liftsOpen && !lift.closed && lift.queue.length) {
         const riders = lift.queue.splice(0, spec.seats);
         lift.chairs[k] = riders;
         riders.forEach((sid, seat) => {
@@ -347,7 +423,8 @@ export class World {
     if (!path.every((p) => terrain.inBounds(p.x, p.z, 1))) {
       return { ok: false, code: 'bounds', error: 'Keep the trail inside the map.', path, rating };
     }
-    return { ok: true, path, rating, start: start.attach, end: end.attach };
+    const trees = this.countTreesForTrail(path, TRAIL_WIDTH);
+    return { ok: true, path, rating, start: start.attach, end: end.attach, trees, cost: trailBuildCost(rating.length, trees) };
   }
 
   /**
@@ -374,6 +451,9 @@ export class World {
   addTrail(raw) {
     const plan = this.planTrail(raw);
     if (!plan.ok) return plan;
+    if (!spend(this, plan.cost, 'building')) {
+      return { ok: false, code: 'money', error: `You need ${money(plan.cost)} to build this trail.` };
+    }
     const id = this.nextId++;
     const trail = {
       id,
@@ -383,11 +463,51 @@ export class World {
       start: plan.start,
       end: plan.end,
       ...plan.rating,
+      rawMaxSlope: plan.rating.maxSlope,
+      rawSlopes: localSlopes(plan.path),
+      width: TRAIL_WIDTH,
+      grooming: 1,
+      wide: false,
+      nets: false,
+      regrade: 0,
+      closed: false,
+      pending: null,
+      buildCost: plan.cost,
+      skiing: 0,
+      crowd: 0,
     };
     this.trails.set(id, trail);
     this._clearTrees();
     this._recomputeNetwork();
+    this._checkMilestones();
     return { ok: true, trail };
+  }
+
+  /** Earthworks take the edge off the steepest pitches, which can make a trail easier. */
+  applyRegrade(trail) {
+    const cap = trail.rawMaxSlope - 3 * trail.regrade;
+    trail.maxSlope = Math.min(trail.rawMaxSlope, cap);
+    trail.slopes = trail.rawSlopes.map((d) => Math.min(d, cap));
+    trail.difficulty = difficultyForSlope(trail.maxSlope);
+  }
+
+  /** Trees still standing that a trail of this width along `path` would clear. */
+  countTreesForTrail(path, width) {
+    const clear = width / 2 + 1.3;
+    const b = boundsOf(path);
+    let n = 0;
+    for (const tree of this.terrain.trees) {
+      if (tree.cleared) continue;
+      if (tree.x < b.minX - clear || tree.x > b.maxX + clear || tree.z < b.minZ - clear || tree.z > b.maxZ + clear) continue;
+      if (closestOnPath(path, tree.x, tree.z).dist < clear) n++;
+    }
+    return n;
+  }
+
+  /** Called after overnight work that might clear more trees (wider trails). */
+  refreshTrees() {
+    this._clearTrees();
+    this.revision += 1;
   }
 
   _trailName() {
@@ -447,6 +567,7 @@ export class World {
   removeLift(id) {
     const lift = this.lifts.get(id);
     if (!lift) return;
+    earn(this, Math.round((lift.buildCost || 0) * REMOVE_REFUND), 'refunds');
     this.lifts.delete(id);
     for (const trail of this.trails.values()) {
       if (trail.start.kind === 'lift' && trail.start.liftId === id) trail.start = { kind: 'none' };
@@ -465,6 +586,7 @@ export class World {
   removeTrail(id) {
     const trail = this.trails.get(id);
     if (!trail) return;
+    earn(this, Math.round((trail.buildCost || 0) * REMOVE_REFUND), 'refunds');
     this.trails.delete(id);
     for (const t of this.trails.values()) {
       if (t.start.kind === 'trail' && t.start.trailId === id) t.start = { kind: 'none' };
@@ -528,7 +650,7 @@ export class World {
     if (this.phase !== 'running' || this.minutes > 11 * 60) return;
     const usable = this.baseLifts().filter((l) => this.liftTopOptions(l.id).length > 0).length;
     if (!usable) return;
-    const target = Math.min(260, Math.round(18 + 26 * usable + 5 * this.trails.size));
+    const target = this._baseDemand(usable, this.trails.size);
     const fraction = (11 * 60 - this.minutes) / (11 * 60 - DAY_START);
     const expected = this.stats.visitors + this.arrivals.length;
     const extra = Math.round((target - expected) * fraction);
@@ -543,21 +665,20 @@ export class World {
   // ---------------------------------------------------------------- trees
 
   _clearTrees() {
-    const trailClear = TRAIL_WIDTH / 2 + 1.3;
     for (const tree of this.terrain.trees) {
       if (tree.cleared) continue;
-      if (this._treeBlocked(tree, trailClear)) tree.cleared = true;
+      if (this._treeBlocked(tree)) tree.cleared = true;
     }
   }
 
   _restoreTrees() {
     // Prototype: trees grow back instantly when what cleared them is removed.
-    const trailClear = TRAIL_WIDTH / 2 + 1.3;
-    for (const tree of this.terrain.trees) tree.cleared = this._treeBlocked(tree, trailClear);
+    for (const tree of this.terrain.trees) tree.cleared = this._treeBlocked(tree);
   }
 
-  _treeBlocked(tree, trailClear) {
+  _treeBlocked(tree) {
     for (const trail of this.trails.values()) {
+      const trailClear = (trail.width || TRAIL_WIDTH) / 2 + 1.3;
       const b = trail.bounds || (trail.bounds = boundsOf(trail.path));
       if (tree.x < b.minX - trailClear || tree.x > b.maxX + trailClear || tree.z < b.minZ - trailClear || tree.z > b.maxZ + trailClear) continue;
       if (closestOnPath(trail.path, tree.x, tree.z).dist < trailClear) return true;

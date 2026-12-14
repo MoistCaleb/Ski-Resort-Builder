@@ -1,0 +1,139 @@
+# Ski Resort Builder — Design Document
+
+> Status: **concept / pre-production.** Nothing is built yet. This is the agreed design, to be refined before the first prototype.
+
+## 1. Pitch
+
+A cozy, low-poly, isometric **tycoon game for mobile**. You're given a freshly generated mountain and an empty valley. You draw lifts and trails, run the resort through the day and season cycles, and grow a ski town below. The heart of the game is watching skiers use what you built, and seeing them get better over the years.
+
+## 2. Pillars
+
+1. **Watching it live.** Skiers visibly choose routes, queue, fall, improve and come back. Your layout decisions show up on screen.
+2. **The mountain is the puzzle.** The terrain is given, not sculpted. The skill is reading the slope and placing lifts and trails well.
+3. **A yearly rhythm.** Summer is calm planning and building; winter is busy operating. The year never feels flat.
+4. **Cozy, but with stakes.** Soft visuals and a relaxed pace, but money is real and bankruptcy is possible.
+
+## 3. Platform & tech
+
+- **Target:** mobile (touch first), isometric camera, low-poly 3D.
+- **Phase 1:** web (Three.js), installable as a web app on phones. Fastest to build and test.
+- **Phase 2 (if it works):** rebuild in Godot for native mobile.
+- **Architecture rule:** keep the **simulation** (skiers, routing, money, snow, staff, time) completely separate from **rendering and input**. The sim is plain logic with no graphics code mixed in, so the web version acts as a reference implementation for the Godot rewrite.
+
+## 4. Core loop
+
+**Build → guests arrive → they ski, spend and rate you → you earn → you expand → bigger crowds create new problems → build again.**
+
+### Time
+- Real-time, with **pause and 1× / 2× / 3× speed.**
+- **Day cycle:** lifts open in the morning, peak midday, après in the afternoon, optional night skiing, then overnight grooming and snowmaking.
+- **Season cycle:**
+  - **Summer / fall (building season):** no skiers. Clear trails, build lifts, expand the town, plan. Small summer income (hiking, mountain biking, events).
+  - **Winter (operating season):** the mountain is open. React to storms, powder days, holiday crowds, lift lines, injuries and thin snow years.
+  - **End of season:** report card covering visitors, revenue and reputation, plus progress toward milestones.
+
+## 5. The mountain
+
+- **Generated fresh each game** from a seed, shaped by the chosen **biome preset**.
+- Terrain is **given, not editable.** The player can clear trees along trails and lift lines (this costs money).
+- **Biome presets** (each changes terrain, snow, weather and economy):
+
+| Preset | Character | Twist |
+|---|---|---|
+| Rockies | Big, dry, high | Excellent powder; long runs |
+| Alps | Steep, high-altitude glaciers | Avalanche control is very important; glacier skiing late in the season |
+| East Coast hill | Small and icy | Snowmaking is essential. Works as the tutorial or as hard mode |
+| Pacific Northwest | Heavy wet snow, dense forest | Lots of tree clearing; rain risk at the base |
+| Hokkaido (Japan) | Constant light powder | Onsen attraction in town; powder-chasing guests |
+| Scandinavia | Low mountains, short winter days | Night lighting is almost required |
+| Andes (South America) | Huge and remote | Few day-trippers, so lodging drives the economy |
+| Southern Alps (New Zealand) | Small, rugged club fields | Steep access roads; rope tows are very useful |
+
+## 6. Building the mountain
+
+### Lifts
+- Placed with **two taps**: bottom station, then top station. The game checks the line is buildable and shows cost, capacity and ride time.
+- Lift types (progression): **rope tow → T-bar → fixed chair → high-speed chair → gondola.**
+- Lifts need staff (operators) to run.
+
+### Trails
+- **Drawn with a finger** down the slope.
+- Trails can **start from other trails and branch off them**, forming a network rather than separate lines.
+- **The game works out difficulty** (green / blue / black / double black) from the steepest sustained section of the slope. You shape difficulty by where you draw.
+- Settings per trail: open/closed, groomed/ungroomed, snowmaking, night lighting.
+- Special terrain (later): terrain park, glades (gladed tree skiing), bowls.
+
+## 7. Skiers (guests)
+
+- Each guest has: **skill level, budget, preferences** (groomers, powder, park, trees, après), **mood**, and **energy**.
+- They plan routes through the lift and trail network based on skill and preference. Ending up on terrain too hard for them causes falls, injuries and bad moods.
+- **Skiers improve.** Time on the slopes and **ski school** raise their skill. Returning guests remember the resort, so a good beginner area now grows tomorrow's advanced crowd.
+- Guest types: day-trippers, weekenders, week-long vacationers, locals with season passes.
+- Guests spend on tickets, rentals, lessons, food, shopping, lodging and attractions.
+
+## 8. Mountain systems
+
+- **Weather and snow:** snowfall, snow depth per trail, melt and ice. Storms bring powder days but can close lifts.
+- **Grooming:** overnight groomer runs improve conditions; needs groomers (staff) and machines.
+- **Snowmaking:** costs water and power; saves thin years and is essential in some biomes.
+- **Lift lines:** capacity is the main bottleneck, and long waits hurt guest mood.
+- **Avalanche control:** steep terrain stays closed after storms until patrol clears it. Doing it well opens your best runs on powder days.
+- **Ski patrol and injuries:** patrol responds to injuries. Slow response or too many injuries hurt your reputation.
+- **Night skiing:** lighting upgrade for trails and lifts; extra revenue.
+
+## 9. Staff
+
+- Roles: lift operators, groomers, ski patrol, instructors, snowmakers, town and lodge workers.
+- **Housing rule:**
+  - Your **first 2 staff** do not need housing.
+  - Once you hire a **3rd**, **all** staff need beds in town.
+  - This is intentional: it's the moment the town stops being optional.
+  - *To decide:* what happens if housing is lost or staff drop back to 2 (e.g. unhoused staff quit, or work at reduced efficiency).
+
+## 10. The ski town
+
+The valley below the mountain, competing for limited flat land and budget with parking, base lodges and lift bases.
+
+- **Housing:** staff housing (required, see above) and guest lodging (brings overnight and multi-day guests who spend much more).
+- **Food and drink:** cafés, restaurants, après bars.
+- **Shops:** rentals, ski shop, souvenirs.
+- **Attractions:** ice rink, spa or onsen, tubing hill, events.
+- **Resort services:** base lodge, ticket office, ski school, parking, patrol HQ, groomer garage.
+
+## 11. Economy & failure
+
+- Income: lift tickets, season passes, rentals, lessons, town businesses, lodging, summer activities.
+- Costs: construction, staff wages, power and water, maintenance, upkeep, loan repayments.
+- **Bankruptcy** ends the game, **with one rescue loan:**
+  - The first time you'd go bankrupt, a loan kicks in automatically and saves you.
+  - Repayments are taken from income each season.
+  - It can only happen once. A second bankruptcy ends the game.
+
+## 12. Goals
+
+- **Endless play with milestones** (e.g. first 100 daily visitors, first gondola, a five-star rating, a full ski town, surviving a thin snow year).
+- Milestones can unlock new lift types, buildings and features.
+
+## 13. Look & feel
+
+- Isometric camera with pinch to zoom, drag to pan, and maybe rotation in 90° steps.
+- Low-poly, soft colors, warm lighting at dusk, snow particles, little skiers with visible personality.
+- Calm, cozy music; ambient lift and wind sounds.
+
+## 14. Build order
+
+1. **Prototype:** generated mountain, lifts, trails with calculated difficulty, skiers riding them. *If watching skiers isn't fun, fix this before anything else.*
+2. Money, guest mood and the day cycle.
+3. Season cycle (summer building, winter operating).
+4. Snow, weather, grooming, snowmaking.
+5. Staff and the town (including the housing rule).
+6. Patrol, injuries, avalanche control, night skiing.
+7. Biome presets, milestones, polish.
+
+## 15. Open questions
+
+- What happens to unhoused staff after the 3rd hire (quit vs. reduced efficiency)?
+- Loan size and repayment terms.
+- Do Southern Hemisphere presets (Andes, New Zealand) just reuse the same season calendar, or flip it for flavor?
+- Is camera rotation needed, or is one fixed isometric view enough?
+- How much control does the player have over individual guests (none, or tap to inspect)?

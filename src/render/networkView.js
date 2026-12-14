@@ -3,9 +3,12 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { DIFFICULTIES, LIFT_TYPES, cablePoint, difficultyForSlope } from '../sim/network.js';
-import { colored } from './terrainView.js';
+import { colored, isSnowy } from './terrainView.js';
 
 const SNOW = new THREE.Color('#ffffff');
+// A trail in summer is a mown strip through the meadow.
+const MOWN = new THREE.Color('#a6c873');
+const GRASS = new THREE.Color('#8aae5c');
 
 export function difficultyTint(id) {
   const base = new THREE.Color(DIFFICULTIES[id].color);
@@ -35,7 +38,7 @@ export function ribbonGeometry(terrain, path, width, lift, colors, fadeEdges = f
       const z = path[i].z + pz * half * k;
       positions.push(x, terrain.heightAt(x, z) + lift, z);
       let c = colors[i];
-      if (fadeEdges && Math.abs(k) === 1) c = edgeColor.copy(c).lerp(SNOW, 0.6);
+      if (fadeEdges && Math.abs(k) === 1) c = edgeColor.copy(c).lerp(Array.isArray(fadeEdges) ? fadeEdges[i] : SNOW, 0.6);
       cols.push(c.r, c.g, c.b);
     }
     if (i > 0) {
@@ -98,6 +101,7 @@ function stationMesh(color) {
   snow.rotation.y = Math.PI / 4;
   const wheel = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 0.2, 10), new THREE.MeshLambertMaterial({ color: '#3b3f4a' }));
   wheel.position.y = 3.05;
+  snow.name = 'snow';
   g.add(walls, roof, snow, wheel);
   return g;
 }
@@ -196,6 +200,7 @@ export class NetworkView {
     this.group = new THREE.Group();
     scene.add(this.group);
     this.revision = -1;
+    this.snowline = -Infinity; // height above which there is snow (set by the season)
     const chairMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
     this.carriers = {};
     for (const [type, geo] of Object.entries(CARRIER_GEO)) {
@@ -238,8 +243,12 @@ export class NetworkView {
       // Ungroomed snow looks washed out; nightly grooming gives a crisp corduroy color.
       if (trail.grooming === 0) tint = tint.clone().lerp(SNOW, 0.45);
       if (trail.grooming === 2) tint = tint.clone().lerp(new THREE.Color(DIFFICULTIES[trail.difficulty].color), 0.12);
-      const colors = trail.path.map(() => tint);
-      const mesh = new THREE.Mesh(ribbonGeometry(terrain, trail.path, trail.width, 0.12, colors, true), trailMat);
+      const line = this.snowline;
+      const summerTint = MOWN.clone().lerp(new THREE.Color(DIFFICULTIES[trail.difficulty].color), 0.1);
+      const snowy = trail.path.map((p) => isSnowy(line, p.x, p.y, p.z));
+      const colors = snowy.map((s) => (s ? tint : summerTint));
+      const edges = snowy.map((s) => (s ? SNOW : GRASS));
+      const mesh = new THREE.Mesh(ribbonGeometry(terrain, trail.path, trail.width, 0.12, colors, edges), trailMat);
       mesh.renderOrder = 1;
       mesh.receiveShadow = true;
       this.group.add(mesh);
@@ -288,6 +297,9 @@ export class NetworkView {
       top.scale.copy(bottom.scale);
       top.position.set(lift.top.x, lift.top.y, lift.top.z);
       top.rotation.y = yaw;
+      // Snow on the station roofs only where the ground is snowy.
+      bottom.getObjectByName('snow').visible = isSnowy(this.snowline, lift.bottom.x, lift.bottom.y, lift.bottom.z);
+      top.getObjectByName('snow').visible = isSnowy(this.snowline, lift.top.x, lift.top.y, lift.top.z);
       this.group.add(bottom, top);
       for (const t of lift.towers.slice(1, -1)) {
         const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, t.height + 0.4, 6), towerMat);

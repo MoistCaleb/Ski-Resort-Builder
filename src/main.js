@@ -12,15 +12,19 @@ import {
   LODGE_TIERS,
   MILESTONES,
   REMOVE_REFUND,
+  SUMMER_SPEND,
   fairPrice,
   money,
+  passDemand,
   priceDemand,
 } from './sim/economy.js';
 import {
   buyUpgrade,
   dailyCosts,
   groomingLock,
+  monthlyCosts,
   researchList,
+  summerVisitors,
   setGrooming,
   startResearch,
   trailGroomingCost,
@@ -30,6 +34,8 @@ import { METERS_PER_UNIT } from './sim/terrain.js';
 import { describeSkier, skierSummary } from './sim/skier.js';
 import { SKILL_LEVELS, skillLevelIndex } from './sim/guests.js';
 import { SceneView } from './render/scene.js';
+import { snowlineFor } from './render/terrainView.js';
+import { PASS_TICKETS, WINTER_BUILD_PREMIUM, WINTER_DAYS, openingMonthName, snowCover, summerMonthIndex, winterDateLabel } from './sim/seasons.js';
 import { ContoursView, TreesView, buildTerrainMesh } from './render/terrainView.js';
 import { NetworkView } from './render/networkView.js';
 import { SkiersView } from './render/skiersView.js';
@@ -121,7 +127,11 @@ class Game {
     // ?seed=123 (optionally &map=alps) skips the title screen and opens a resort straight away.
     const params = new URLSearchParams(location.search);
     const seed = params.get('seed');
-    this.newWorld({ seed: seed || String(Math.floor(Math.random() * 1e6)), mapType: params.get('map') || 'classic' });
+    this.newWorld({
+      seed: seed || String(Math.floor(Math.random() * 1e6)),
+      mapType: params.get('map') || 'classic',
+      start: params.get('start') === 'winter' ? 'winter' : 'preseason',
+    });
     if (!seed) {
       // The mountain behind the title screen is scenery, never saved.
       this.unsaved = true;
@@ -140,7 +150,12 @@ class Game {
     this.hud.hideModal();
     this.newWorld(setup);
     this.hud.update(this.world); // fill the top bar first so the toast sits below it
-    this.hud.toast(`Welcome to ${this.world.resortName}!`, 'good', 3200);
+    const w = this.world;
+    this.hud.toast(
+      w.inSummer ? `Welcome to ${w.resortName}! Opening day is in ${openingMonthName(w.hemisphere)}.` : `Welcome to ${w.resortName}!`,
+      'good',
+      3600,
+    );
   }
 
   resume() {
@@ -160,7 +175,7 @@ class Game {
 
   /** setup: {seed, mapType, resortName, rules} */
   newWorld(setup) {
-    const world = new World(setup.seed, setup);
+    const world = new World(setup.seed, { start: 'preseason', ...setup });
     world.saveId = newSaveId();
     this.useWorld(world);
   }
@@ -224,7 +239,8 @@ class Game {
     this.root = new THREE.Group();
     scene.add(this.root);
     const terrain = this.world.terrain;
-    this.root.add(buildTerrainMesh(terrain));
+    this.terrainMesh = buildTerrainMesh(terrain);
+    this.root.add(this.terrainMesh);
     this.contours = new ContoursView(terrain);
     this.root.add(this.contours.group);
     this.trees = new TreesView(terrain);
@@ -255,7 +271,36 @@ class Game {
     this.liftStart = null;
     this.eventSeen = this.world.eventSeq || 0;
     this.toastQueue = [];
+    this.seasonKey = null;
+    this.applySeasonLook();
     this.setMode('explore');
+  }
+
+  /** Snow, grass and trail colors for the time of year. Cheap to call every frame. */
+  applySeasonLook() {
+    const w = this.world;
+    const cover = snowCover(w);
+    let autumn = 0;
+    if (w.inSummer) {
+      // September and October (March and April down south) turn the grass golden.
+      const month = summerMonthIndex(w.hemisphere, w.season.month);
+      const fall = w.hemisphere === 'south' ? [2, 3] : [8, 9];
+      if (month === fall[0]) autumn = 0.6;
+      if (month === fall[1]) autumn = 1;
+    }
+    const key = `${Math.round(cover * 30)}:${autumn}:${w.lodge.tier}`;
+    if (key === this.seasonKey) return;
+    this.seasonKey = key;
+    this.terrainMesh.setSnow(cover, autumn);
+    this.trees.setSnow(cover);
+    this.contours.setSummer(cover < 0.9);
+    this.network.snowline = snowlineFor(w.terrain, cover);
+    this.network.revision = -1; // rebuild trails in the new colors
+    const roofs = cover > 0.6;
+    this.base.traverse((o) => {
+      if (o.name === 'snow') o.visible = roofs;
+    });
+    this.snow.points.visible = !w.inSummer;
   }
 
   // ---------------------------------------------------------------- modes
@@ -275,7 +320,14 @@ class Game {
   updateHint() {
     const w = this.world;
     let text = '';
-    if (this.mode === 'explore') {
+    let action = null;
+    if (this.mode === 'explore' && w.inSummer) {
+      const opening = openingMonthName(w.hemisphere);
+      text = w.lifts.size === 0
+        ? `Summer: no skiers until opening day in ${opening}. Tap Lift below to build your first chairlift.`
+        : `Summer: build and upgrade at summer prices. Skiers arrive on opening day in ${opening}.`;
+      if (w.phase === 'running') action = { label: 'Skip to opening day', act: 'skip-summer' };
+    } else if (this.mode === 'explore') {
       text = w.lifts.size === 0
         ? 'Welcome! Tap Lift below to build your first chairlift.'
         : 'Tap a skier, trail or lift for details. Drag to move, pinch to zoom.';
@@ -283,6 +335,7 @@ class Game {
       text = this.liftStart
         ? 'Now tap where the top station goes, higher up the mountain.'
         : 'Tap where the bottom station goes. Inside the shaded base area, guests can walk to it.';
+      if (!this.liftStart && w.seasonsOn && !w.inSummer && w.rules.money) text += ' Building in winter costs more.';
     } else if (this.mode === 'trail') {
       text = w.lifts.size === 0
         ? 'Build a lift first. Trails start at the top of a lift.'
@@ -290,7 +343,7 @@ class Game {
     } else if (this.mode === 'remove') {
       text = 'Tap a trail or lift to remove it.';
     }
-    this.hud.setHint(text);
+    this.hud.setHint(text, action);
   }
 
   // ---------------------------------------------------------------- input
@@ -542,8 +595,9 @@ class Game {
          <div class="stat"><b>${Math.round(lift.rideSeconds * this.world.minutesPerSecond)} min</b><span>Ride</span></div>
        </div>
        <div class="row"><span>Towers</span><b>${lift.towers.length - 2}</b></div>
-       ${this.world.rules.money ? `<div class="row"><span>Cost</span><b>${money(plan.cost)}</b></div>
-       <div class="row"><span>Upkeep</span><b>${money(plan.upkeep)}/day</b></div>` : ''}
+       ${this.world.rules.money ? `<div class="row"><span>Cost${plan.winterPremium ? ' (winter price)' : ''}</span><b>${money(plan.cost)}</b></div>
+       <div class="row"><span>Upkeep</span><b>${money(plan.upkeep)}/day</b></div>
+       ${plan.winterPremium ? `<div class="sub">Building in the snow costs ${Math.round((WINTER_BUILD_PREMIUM - 1) * 100)}% more. In summer it’s ${money(Math.round(plan.cost / WINTER_BUILD_PREMIUM / 100) * 100)}.</div>` : ''}` : ''}
        ${inValley ? '' : '<div class="warn">This bottom station is outside the shaded base area, so guests can’t walk to it. Skiers will only reach it by a trail that ends there.</div>'}
        ${this.affordNote(plan.cost)}`,
       [
@@ -760,7 +814,7 @@ class Game {
       const target = sel.kind === 'lodge' ? { kind: 'lodge' } : { kind: sel.kind, id: sel.id };
       const res = buyUpgrade(w, target, data.opt);
       if (!res.ok) return this.hud.toast(res.error, 'error');
-      this.hud.toast('Upgrade bought! The work is done overnight.', 'good');
+      this.hud.toast(w.inSummer ? 'Upgrade bought! The work finishes at the end of the month.' : 'Upgrade bought! The work is done overnight.', 'good');
       this.hud.setCardActions(this.actionsFor(sel));
       this.showInfoCard(false);
       return;
@@ -772,6 +826,16 @@ class Game {
     if (act === 'price') {
       w.ticketPrice = Math.max(10, Math.min(150, w.ticketPrice + Number(data.step)));
       return this.refreshResort();
+    }
+    if (act === 'pass-price') {
+      w.passPrice = Math.max(50, Math.min(1500, w.passPrice + Number(data.step)));
+      return this.refreshResort();
+    }
+    if (act === 'skip-summer') {
+      if (!w.inSummer || w.phase !== 'running') return;
+      this.clearSelection();
+      w.skipSummer();
+      return;
     }
     if (act === 'menu-rename') return this.renameDialog({ kind: 'resort' }, w.resortName, () => this.openMenu());
     if (act === 'menu-help') return this.showHelp();
@@ -785,7 +849,7 @@ class Game {
       if (!this.confirmTap(el)) return;
       const res = startResearch(w, data.id);
       if (!res.ok) return this.hud.toast(res.error, 'error');
-      this.hud.toast('Research started. It finishes at the end of a day.', 'good');
+      this.hud.toast(w.inSummer ? 'Research started. Each summer month counts as a day.' : 'Research started. It finishes at the end of a day.', 'good');
       return this.refreshResort();
     }
   }
@@ -868,7 +932,7 @@ class Game {
       <div class="row"><span>Skiing it now</span><b>${this.world.skiersOnTrail(trail.id)}${trail.crowd > 3 ? ' · crowded!' : ''}</b></div>
       <div class="row"><span>Grooming</span><b>${esc(GROOMING[trail.grooming].name)}${this.world.rules.money ? ` · ${money(trailGroomingCost(trail))}/day` : ''}</b></div>
       ${this.trailFeatures(trail)}
-      ${trail.pending ? `<div class="status">Closed today for work. Reopens tomorrow morning.</div>` : ''}
+      ${trail.pending ? `<div class="status">${this.world.inSummer ? 'Work in progress: done at the end of the month.' : 'Closed today for work. Reopens tomorrow morning.'}</div>` : ''}
       ${warnings.map((w) => `<div class="warn">${esc(w)}</div>`).join('')}`;
   }
 
@@ -900,7 +964,7 @@ class Game {
       <div class="row"><span>Riding now</span><b>${w.ridersOnLift(lift.id)}</b></div>
       <div class="row"><span>Trails from the top</span><b>${tops.length}</b></div>
       ${this.world.rules.money ? `<div class="row"><span>Upkeep</span><b>${money(LIFT_ECON[lift.type].upkeep)}/day</b></div>` : ''}
-      ${lift.pending ? `<div class="status">Closed today for its upgrade. Reopens tomorrow as a ${esc(LIFT_TYPES[lift.pending].name)}.</div>` : ''}
+      ${lift.pending ? `<div class="status">${this.world.inSummer ? `Becoming a ${esc(LIFT_TYPES[lift.pending].name)} by the end of the month.` : `Closed today for its upgrade. Reopens tomorrow as a ${esc(LIFT_TYPES[lift.pending].name)}.`}</div>` : ''}
       ${warnings.map((x) => `<div class="warn">${esc(x)}</div>`).join('')}`;
   }
 
@@ -918,7 +982,7 @@ class Game {
         <div class="stat"><b>${w.rules.money ? money(tier.spend) : tier.mood ? `+${tier.mood}` : '–'}</b><span>${w.rules.money ? 'Per lunch' : 'Mood boost'}</span></div>
       </div>
       ${w.rules.money ? `<div class="row"><span>Upkeep</span><b>${money(tier.upkeep)}/day</b></div>` : ''}
-      ${w.lodge.pending != null ? `<div class="status">Closed today while it becomes a ${esc(LODGE_TIERS[w.lodge.pending].name.toLowerCase())}.</div>` : ''}
+      ${w.lodge.pending != null ? `<div class="status">${w.inSummer ? 'Becoming' : 'Closed today while it becomes'} a ${esc(LODGE_TIERS[w.lodge.pending].name.toLowerCase())}${w.inSummer ? ' by the end of the month' : ''}.</div>` : ''}
       ${full ? `<div class="warn">${full} guest${full === 1 ? '' : 's'} couldn’t get a seat today.</div>` : ''}`;
   }
 
@@ -936,6 +1000,7 @@ class Game {
          <li><span>The slope sets each trail’s color. Skiers pick runs that suit them and get better each visit.</span></li>
          <li><span>Tap a lift, trail, the lodge or a skier for details, to <b>upgrade</b> it, or to <b>rename</b> it with the pencil.</span></li>
          <li><span>Tap the red <b>lift ticket</b> up top for money, research and goals.</span></li>
+         <li><span><b>Seasons:</b> summer is for building (no skiers, cheaper construction, big projects). Winter is ${WINTER_DAYS} ski days with holiday crowds. Season passes go on sale on opening day.</span></li>
          <li><span>Your resort <b>saves itself</b> every evening. Save any time from the menu; pick it up again from <b>Load game</b>.</span></li>
        </ol>
        <div class="legend">
@@ -1015,8 +1080,114 @@ class Game {
   }
 
   showSummary() {
+    const s = this.world.lastSummary;
+    this.eventSeen = this.world.eventSeq || 0; // the summary lists what happened itself
+    this.toastQueue = [];
+    if (s.type === 'preseason') return this.showOpeningDay(s);
+    if (s.type === 'month') return this.showMonthSummary(s);
+    return this.showDaySummary(s);
+  }
+
+  /** Close the summary and move the calendar on. */
+  continueAfterSummary() {
+    this.hud.hideModal();
+    this.world.nextDay();
+    this.summaryShown = false;
+  }
+
+  loanNote(l) {
+    const when = this.world.seasonsOn ? 'ski day' : 'day';
+    return `<div class="warn"><b>You ran out of money!</b> The bank gave you a one-time rescue loan of ${money(l.amount)}. You’ll repay ${money(l.owed)} at ${money(l.perDay)} a ${when} for ${l.days} ${when}s. If you go broke again, the resort closes.</div>`;
+  }
+
+  showOpeningDay(s) {
     const w = this.world;
-    const s = w.lastSummary;
+    const p = s.passes;
+    const notes = [];
+    if (s.loanEvent) notes.push(this.loanNote(s.loanEvent));
+    let passes;
+    if (!p.sold) {
+      passes = `<div class="sub">${s.year === 1 ? 'No season passes this year: nobody has skied here yet. Guests who enjoy their visits will buy them next year.' : 'Nobody bought a season pass this year. Happier guests and a fairer price sell more.'}</div>`;
+    } else {
+      passes = `<div class="stats">
+          <div class="stat"><b>${p.sold}</b><span>Passes sold</span></div>
+          ${w.rules.money ? `<div class="stat"><b>${money(p.price)}</b><span>Each</span></div>
+          <div class="stat"><b class="pos">+${money(p.revenue)}</b><span>Earned</span></div>` : ''}
+        </div>
+        <div class="sub">Pass holders don’t buy day tickets, but they come back far more often.</div>`;
+    }
+    const holidays = w.hemisphere === 'south'
+      ? 'July school holidays and the spring school holidays in September'
+      : 'Christmas and New Year, a February break and spring break in March';
+    this.hud.showModal(
+      `<h2>Opening day!</h2>
+       <div class="sub">${esc(w.resortName)} · winter ${s.year}</div>
+       <div class="section-title">Season passes</div>
+       ${passes}
+       ${w.rules.money ? `<div class="row"><span>Cash</span><b>${money(w.cash)}</b></div>` : ''}
+       ${notes.join('')}
+       <div class="tip">The season runs ${WINTER_DAYS} ski days. Expect crowds over ${holidays}.</div>`,
+      [{ label: 'Open the lifts', kind: 'primary', onClick: () => this.continueAfterSummary() }],
+    );
+  }
+
+  /** A summer month that ended in a rescue loan or bankruptcy. */
+  showMonthSummary(s) {
+    const f = s.finance;
+    const notes = [];
+    if (f.loanEvent) notes.push(this.loanNote(f.loanEvent));
+    if (f.gameOver) notes.push(`<div class="warn"><b>Bankrupt.</b> The summer bills ran you out of money and the bank has taken the resort.</div>`);
+    this.hud.showModal(
+      `<h2>${esc(s.monthName)}</h2>
+       <div class="sub">${esc(this.world.resortName)} · summer</div>
+       <div class="ledger">
+         ${f.income ? `<div class="row"><span>Summer visitors</span><b class="pos">+${money(f.income)}</b></div>` : ''}
+         <div class="row"><span>Upkeep</span><b class="neg">−${money(f.costs)}</b></div>
+         <div class="row"><span>Cash</span><b>${money(f.cash)}</b></div>
+       </div>
+       ${notes.join('')}`,
+      f.gameOver
+        ? [{ label: 'Main menu', kind: 'primary', onClick: () => this.goToTitle() }]
+        : [{ label: 'Carry on', kind: 'primary', onClick: () => this.continueAfterSummary() }],
+    );
+  }
+
+  showSeasonReport(s) {
+    const w = this.world;
+    const ss = s.season;
+    const mood = ss.moodCount ? Math.round(ss.moodSum / ss.moodCount) : null;
+    const revenue = ss.tickets + ss.food + ss.passes;
+    const profit = revenue - ss.costs;
+    const summerCost = monthlyCosts(w) * 7;
+    const repUp = ss.reputation - ss.reputationStart;
+    this.hud.showModal(
+      `<h2>Winter ${ss.year} report</h2>
+       <div class="sub">${esc(w.resortName)} · the lifts are closed for the summer</div>
+       <div class="stats">
+         <div class="stat"><b>${ss.visitors.toLocaleString('en-US')}</b><span>Visitors</span></div>
+         <div class="stat"><b>${ss.bestDay}</b><span>Best day</span></div>
+         <div class="stat"><b style="color:${mood == null ? 'inherit' : moodColor(mood)}">${mood == null ? '–' : moodWord(mood)}</b><span>Mood</span></div>
+         <div class="stat"><b>${ss.passesSold}</b><span>Pass holders</span></div>
+         <div class="stat"><b>${ss.levelUps}</b><span>Leveled up</span></div>
+         <div class="stat"><b>${ss.injuries}</b><span>Injuries</span></div>
+       </div>
+       <div class="row"><span>Reputation${repUp >= 0.05 ? `, up from ${ss.reputationStart.toFixed(1)}` : repUp <= -0.05 ? `, down from ${ss.reputationStart.toFixed(1)}` : ''}</span><b>${starsHtml(ss.reputation)}</b></div>
+       ${w.rules.money ? `<div class="section-title">The season’s books</div>
+       <div class="ledger">
+         <div class="row"><span>Lift tickets</span><b class="pos">+${money(ss.tickets)}</b></div>
+         <div class="row"><span>Lunch sales</span><b class="pos">+${money(ss.food)}</b></div>
+         ${ss.passes ? `<div class="row"><span>Season passes</span><b class="pos">+${money(ss.passes)}</b></div>` : ''}
+         <div class="row"><span>Upkeep and grooming</span><b class="neg">−${money(ss.costs)}</b></div>
+         <div class="row total"><span>Operating profit</span><b class="${profit >= 0 ? 'pos' : 'neg'}">${profit >= 0 ? '+' : '−'}${money(Math.abs(profit))}</b></div>
+         <div class="row"><span>Cash</span><b>${money(w.cash)}</b></div>
+       </div>` : ''}
+       <div class="tip">Summer is for building: no skiers, cheaper construction, and big projects like gondolas, the grand lodge and earthworks.${w.rules.money ? ` Idle lifts still cost about ${money(summerCost)} to look after this summer, so keep some cash.` : ''}</div>`,
+      [{ label: 'Into summer', kind: 'primary', onClick: () => this.continueAfterSummary() }],
+    );
+  }
+
+  showDaySummary(s) {
+    const w = this.world;
     const f = s.finance;
     this.eventSeen = w.eventSeq || 0; // the summary lists today's milestones itself
     const tips = [];
@@ -1028,6 +1199,9 @@ class Game {
     if (s.hiked > 3) tips.push('Some skiers had to walk down. Check for dead ends and lifts without trails.');
     if (s.lodgeFull > 3) tips.push(`${s.lodgeFull} guests couldn’t find a lunch seat. Tap the lodge to upgrade it.`);
     if (!tips.length && s.runs > 0) tips.push('Nice day! A bigger network brings more guests tomorrow.');
+    const today = w.todayDemand.holiday;
+    if (s.tomorrow?.holiday && s.tomorrow.holiday !== today) tips.unshift(`Tomorrow: the ${s.tomorrow.holiday.toLowerCase()} begin. Expect crowds!`);
+    if (s.seasonEnd) tips.unshift('That was the last day of the season.');
     const mood = s.avgMood;
     const L = f.ledger;
     const line = (label, v, sign) =>
@@ -1036,17 +1210,18 @@ class Game {
     const notes = [];
     if (f.finishedResearch) notes.push(`<div class="good-note">${ICONS.check}<span>Research done: <b>${esc(f.finishedResearch.name)}</b>. Unlocked: ${esc(f.finishedResearch.unlocks)}.</span></div>`);
     for (const m of f.milestones) notes.push(`<div class="good-note">${ICONS.flag}<span>Goal reached: <b>${esc(m.name)}</b>${m.unlocks ? `. Unlocked: ${esc(m.unlocks)}` : ''}</span></div>`);
-    if (f.loanEvent) {
-      const l = f.loanEvent;
-      notes.push(`<div class="warn"><b>You ran out of money!</b> The bank gave you a one-time rescue loan of ${money(l.amount)}. You’ll repay ${money(l.owed)} at ${money(l.perDay)} a day for ${l.days} days. If you go broke again, the resort closes.</div>`);
-    }
+    if (f.loanEvent) notes.push(this.loanNote(f.loanEvent));
     if (f.gameOver) notes.push(`<div class="warn"><b>Bankrupt.</b> You ran out of money${w.loanUsed && w.rules.broke === 'loan' ? ' a second time' : ''} and the bank has taken the resort.</div>`);
     const buttons = f.gameOver
       ? [{ label: 'Main menu', kind: 'primary', onClick: () => this.goToTitle() }]
-      : [{ label: `Start day ${s.day + 1}`, kind: 'primary', onClick: () => { this.hud.hideModal(); this.world.nextDay(); this.summaryShown = false; } }];
+      : s.seasonEnd
+        ? [{ label: 'Season report', kind: 'primary', onClick: () => this.showSeasonReport(s) }]
+        : [{ label: w.seasonsOn ? 'Next day' : `Start day ${s.day + 1}`, kind: 'primary', onClick: () => this.continueAfterSummary() }];
+    const title = w.seasonsOn ? `${winterDateLabel(w.hemisphere, s.seasonDay, true)} wrap-up` : `Day ${s.day} wrap-up`;
+    const sub = w.seasonsOn ? `${esc(w.resortName)} · day ${s.seasonDay} of ${WINTER_DAYS}${today ? ` · ${esc(today)}` : ''}` : esc(w.resortName);
     this.hud.showModal(
-      `<h2>Day ${s.day} wrap-up</h2>
-       <div class="sub">${esc(w.resortName)}</div>
+      `<h2>${title}</h2>
+       <div class="sub">${sub}</div>
        <div class="stats">
          <div class="stat"><b>${s.visitors}</b><span>Visitors</span></div>
          <div class="stat"><b>${s.runs}</b><span>Runs</span></div>
@@ -1079,6 +1254,35 @@ class Game {
   }
 
   // ---------------------------------------------------------------- resort panel
+
+  /** Season pass price and who holds one. */
+  passHtml() {
+    const w = this.world;
+    const demand = passDemand(w.passPrice, w.reputation);
+    const fair = fairPrice(w.reputation) * PASS_TICKETS;
+    const word = demand > 1.1 ? 'A steal: lots of guests will buy one' : demand > 0.85 ? 'Fair: keen guests will buy one' : demand > 0.45 ? 'Pricey: only the biggest fans' : 'Too expensive: hardly anyone will buy';
+    const holders = [...w.guests.values()].filter((g) => g.pass).length;
+    return `<div class="section-title">Season pass</div>
+      <div class="row"><div class="stepper">
+        <button data-act="pass-price" data-step="-25" aria-label="Lower pass price">−</button>
+        <b>${money(w.passPrice)}</b>
+        <button data-act="pass-price" data-step="25" aria-label="Raise pass price">+</button>
+      </div><span style="text-align:right;font-size:13px">About ${money(Math.round(fair / 25) * 25)} is fair</span></div>
+      <div class="sub" style="margin-top:6px">${esc(word)}. Passes go on sale on opening day to guests who enjoyed past visits. Holders pay once, then come back often${holders ? `. This winter: <b>${holders}</b> pass holders` : ''}.</div>`;
+  }
+
+  summerBillsHtml() {
+    const w = this.world;
+    const visitors = summerVisitors(w, w.season.month);
+    const costs = monthlyCosts(w);
+    return `<div class="section-title">At the end of ${esc(w.monthName)}</div>
+      <div class="ledger">
+        <div class="row"><span>Summer visitors (${visitors} hikers and bikers)</span><b class="pos">+${money(visitors * SUMMER_SPEND)}</b></div>
+        <div class="row"><span>Upkeep (lifts and lodge, idle)</span><b class="neg">−${money(costs)}</b></div>
+        <div class="row total"><span>Net</span><b>${money(visitors * SUMMER_SPEND - costs)}</b></div>
+      </div>
+      <div class="sub">Summer visitors ride your lifts to hike and bike. More lifts, a gondola and a good reputation bring more of them.</div>`;
+  }
 
   openResort() {
     if (this.hud.modalOpen) return;
@@ -1129,26 +1333,29 @@ class Game {
           <button data-act="price" data-step="5" aria-label="Raise price">+</button>
         </div><span style="text-align:right;font-size:13px">Guests think ${money(fair)} is fair</span></div>
         <div class="sub" style="margin-top:6px">${esc(word)}. Guests arriving now pay the new price; word gets around by tomorrow.</div>
-        <div class="section-title">Today so far</div>
+        ${w.seasonsOn ? this.passHtml() : ''}
+        ${w.inSummer && !(L.passes || L.refunds || L.building || L.upgrades || L.research) ? '' : `<div class="section-title">${w.inSummer ? `${esc(w.monthName)} so far` : 'Today so far'}</div>`}
         <div class="ledger">
-          <div class="row"><span>Lift tickets</span><b class="pos">+${money(L.tickets)}</b></div>
-          <div class="row"><span>Lunch sales</span><b class="pos">+${money(L.food)}</b></div>
+          ${w.inSummer ? '' : `<div class="row"><span>Lift tickets</span><b class="pos">+${money(L.tickets)}</b></div>
+          <div class="row"><span>Lunch sales</span><b class="pos">+${money(L.food)}</b></div>`}
+          ${L.passes ? `<div class="row"><span>Season passes</span><b class="pos">+${money(L.passes)}</b></div>` : ''}
+          ${L.refunds ? `<div class="row"><span>Salvage</span><b class="pos">+${money(L.refunds)}</b></div>` : ''}
           ${L.building ? `<div class="row"><span>Building</span><b class="neg">−${money(L.building)}</b></div>` : ''}
           ${L.upgrades ? `<div class="row"><span>Upgrades</span><b class="neg">−${money(L.upgrades)}</b></div>` : ''}
           ${L.research ? `<div class="row"><span>Research</span><b class="neg">−${money(L.research)}</b></div>` : ''}
         </div>
-        <div class="section-title">Bills at closing time</div>
+        ${w.inSummer ? this.summerBillsHtml() : `<div class="section-title">Bills at closing time</div>
         <div class="ledger">
           <div class="row"><span>Lift upkeep</span><b>${money(lifts)}</b></div>
           <div class="row"><span>${esc(LODGE_TIERS[w.lodge.tier].name)} upkeep</span><b>${money(LODGE_TIERS[w.lodge.tier].upkeep)}</b></div>
           <div class="row"><span>Grooming</span><b>${money(c.grooming)}</b></div>
           ${c.loan ? `<div class="row"><span>Loan repayment</span><b>${money(c.loan)}</b></div>` : ''}
           <div class="row total"><span>Total</span><b>${money(c.total)}</b></div>
-        </div>
+        </div>`}
         ${w.loan ? `<div class="warn">Rescue loan: ${money(w.loan.remaining)} left to repay. Going broke again closes the resort.</div>` : ''}
         <div class="sub" style="margin-top:8px">${{ loan: w.loanUsed ? 'You’ve used your one rescue loan.' : 'If you run out of money, the bank will rescue you once.', gameover: 'If you run out of money, the resort closes.', debt: 'Your cash can go below zero; the bank is patient.' }[w.rules.broke]}</div>`;
     } else if (tab === 'research') {
-      body = `<div class="sub">One project at a time. You pay up front, and it finishes at the end of a day.</div>`;
+      body = `<div class="sub">One project at a time. You pay up front, and it finishes at the end of a day${w.seasonsOn ? ' (in summer, each month counts as a day)' : ''}.</div>`;
       for (const r of researchList(w)) {
         let right;
         let note = `${esc(r.unlocks)} · ${r.days} day${r.days === 1 ? '' : 's'}`;
@@ -1201,6 +1408,7 @@ class Game {
       this.updateHint();
     }
     setLodgeTier(this.base, w.lodge.tier);
+    this.applySeasonLook();
     this.network.update();
     this.pumpEvents(dt);
     const selectedSkier = this.selection?.kind === 'skier' ? this.selection.id : null;
@@ -1208,7 +1416,8 @@ class Game {
     this.overlays.updateMarkers(this.mode);
     this.edgeScroll(dt);
     this.snow.update(dt);
-    this.view.setTimeOfDay(w.minutes);
+    // Summer months fly by: keep the light at a steady early afternoon.
+    this.view.setTimeOfDay(w.inSummer ? 13 * 60 : w.minutes);
 
     if (this.follow && selectedSkier != null) {
       const s = w.skiers.get(selectedSkier);
@@ -1230,6 +1439,7 @@ class Game {
     if (this.hudTimer <= 0) {
       this.hudTimer = 0.25;
       this.hud.update(w);
+      this.updateHint();
       if (this.selection && !this.pending && this.mode === 'explore') this.showInfoCard(false);
     }
     this.view.render();
@@ -1246,7 +1456,7 @@ Game.prototype.pumpEvents = function pumpEvents(dt) {
   this.toastTimer -= dt;
   if (this.toastTimer <= 0 && this.toastQueue.length && !this.hud.modalOpen) {
     const e = this.toastQueue.shift();
-    this.hud.toast(e.text, e.kind === 'milestone' ? 'milestone' : 'good', 3000);
+    this.hud.toast(e.text, e.kind === 'milestone' ? 'milestone' : e.kind === 'month' ? 'info' : 'good', 3000);
     this.toastTimer = 3.2;
   }
 };

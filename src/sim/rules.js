@@ -9,6 +9,7 @@ export const DEFAULT_RULES = {
   skillMix: 'mixed', // 'beginners', 'mixed' or 'experts'
   injuries: true,
   dayLength: 1, // multiplier on how long a day lasts in real time
+  seasons: true, // false = endless winter: every day is a ski day
 };
 
 /** The choices offered on the new-resort screen. `money` marks rows that only matter in tycoon mode. */
@@ -39,6 +40,14 @@ export const RULE_OPTIONS = [
       { value: 'loan', label: 'One rescue', help: 'The bank bails you out once.' },
       { value: 'gameover', label: 'Game over', help: 'No second chances.' },
       { value: 'debt', label: 'Keep going', help: 'Your cash can go below zero.' },
+    ],
+  },
+  {
+    key: 'seasons',
+    label: 'Seasons',
+    choices: [
+      { value: true, label: 'Summer & winter', help: 'Build in summer, ski in winter. Holidays, season passes and a yearly report.' },
+      { value: false, label: 'Endless winter', help: 'No summers: every day is a ski day.' },
     ],
   },
   {

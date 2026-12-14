@@ -144,6 +144,36 @@ svg {
   color: var(--red);
 }
 
+.clock {
+  position: relative;
+  overflow: hidden;
+}
+
+/* Summer: a green leaf and a bar that fills through the month. */
+.clock.summer svg {
+  color: #4f8a3a;
+}
+
+.clock .month-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 4px;
+  background: #4f8a3a;
+}
+
+#ui .hint .hint-btn {
+  display: block;
+  margin: 8px auto 0;
+  height: 40px;
+  font-size: 17px;
+  padding: 0 16px;
+}
+
+.pill.hidden {
+  display: none;
+}
+
 .people svg {
   color: var(--ink-2);
 }

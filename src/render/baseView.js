@@ -61,6 +61,7 @@ export function buildBase(terrain) {
     const cab = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.45, 1.3), lambert('#cfe3f2'));
     cab.position.set(0, 0.88, -0.1);
     const roofSnow = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.1, 1.32), lambert('#f4f7fc'));
+    roofSnow.name = 'snow';
     roofSnow.position.set(0, 1.15, -0.1);
     car.add(body, cab, roofSnow);
     car.position.set(col, 0, row);
@@ -118,6 +119,7 @@ function cabin(w, d, h, roofColor) {
       .translate(0, h + rh * 0.67, -(d + 1.1) / 2),
     lambert('#f4f7fc'),
   );
+  snow.name = 'snow';
   g.add(walls, roof, snow);
   const count = Math.max(1, Math.round(w / 2.6));
   for (let k = 0; k < count; k++) {

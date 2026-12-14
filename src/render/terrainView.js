@@ -8,18 +8,46 @@ const SNOW_SHADE = new THREE.Color('#c9d3ea');
 const ROCK = new THREE.Color('#736c80');
 const ROCK_DARK = new THREE.Color('#544d60');
 const VALLEY = new THREE.Color('#f3f2ef');
+// Summer: meadows low down, darker grass on the steeps, scree above the trees.
+const GRASS = new THREE.Color('#8aae5c');
+const GRASS_STEEP = new THREE.Color('#6f9150');
+const MEADOW = new THREE.Color('#a3bf6c');
+const SCREE = new THREE.Color('#a49f86');
+const AUTUMN = new THREE.Color('#c99a45');
+const LIP_SNOW = new THREE.Color('#eef2f8');
+const LIP_GRASS = new THREE.Color('#7f9f55');
+
+/**
+ * Height above which there is snow, for a snow cover of 0..1 (1 = winter, all white).
+ * Patches are dithered a few units either side so the line looks natural.
+ */
+export function snowlineFor(terrain, cover) {
+  if (cover >= 0.999) return -Infinity;
+  return terrain.maxHeight * (1.05 - cover * 1.05);
+}
+
+function hashJitter(x, z) {
+  return (Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1;
+}
+
+/** Is a point at height y snowy? Same rule for terrain, trails and anything else. */
+export function isSnowy(snowline, x, y, z) {
+  return y + hashJitter(x, z) * 3 > snowline;
+}
 
 export function buildTerrainMesh(terrain) {
   const res = terrain.resolution;
   const c = terrain.cell;
-  const positions = new Float32Array(res * res * 6 * 3);
-  const colors = new Float32Array(res * res * 6 * 3);
+  const tris = res * res * 2;
+  const positions = new Float32Array(tris * 9);
+  const colors = new Float32Array(tris * 9);
+  // Per triangle: slope, centre and whether it is valley floor, for recoloring by season.
+  const info = new Float32Array(tris * 5);
   const h = (i, j) => terrain._rawHeight(i, j);
-  const col = new THREE.Color();
   let p = 0;
+  let t = 0;
 
   const pushTri = (verts) => {
-    // Color the whole triangle by its steepness and height.
     const [a, b, d] = verts;
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
     const vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
@@ -31,25 +59,12 @@ export function buildTerrainMesh(terrain) {
     const cx = (a[0] + b[0] + d[0]) / 3;
     const cz = (a[2] + b[2] + d[2]) / 3;
     const cy = (a[1] + b[1] + d[1]) / 3;
-    const jitter = (Math.sin(cx * 12.9898 + cz * 78.233) * 43758.5453) % 1;
-    if (slope > 47) {
-      col.copy(ROCK).lerp(ROCK_DARK, Math.abs(jitter) * 0.6);
-    } else if (slope > 37) {
-      // Wind-scoured snow fading gently into rock, so cliffs don't look like stripes.
-      col.copy(SNOW_SHADE).lerp(ROCK, ((slope - 37) / 10) * 0.55);
-    } else if (terrain.isValley(cx, cz)) {
-      col.copy(VALLEY).offsetHSL(0, 0, jitter * 0.015);
-    } else {
-      col.copy(SNOW).lerp(SNOW_SHADE, Math.min(1, slope / 45 + Math.abs(jitter) * 0.25));
-      if (cy > terrain.maxHeight * 0.8) col.offsetHSL(0, 0, 0.01);
-    }
+    info.set([slope, cx, cy, cz, terrain.isValley(cx, cz) ? 1 : 0], t * 5);
+    t++;
     for (const v of verts) {
       positions[p] = v[0];
       positions[p + 1] = v[1];
       positions[p + 2] = v[2];
-      colors[p] = col.r;
-      colors[p + 1] = col.g;
-      colors[p + 2] = col.b;
       p += 3;
     }
   };
@@ -67,16 +82,53 @@ export function buildTerrainMesh(terrain) {
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const colorAttr = new THREE.BufferAttribute(colors, 3);
+  geo.setAttribute('color', colorAttr);
   geo.computeVertexNormals();
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.castShadow = true;
 
+  const skirt = buildSkirt(terrain);
   const group = new THREE.Group();
-  group.add(mesh);
-  group.add(buildSkirt(terrain));
+  group.add(mesh, skirt);
+
+  const col = new THREE.Color();
+  const treeline = terrain.maxHeight * terrain.shape.treeline;
+  /** Recolor for the season: cover 1 = winter; autumn 0..1 turns the grass golden. */
+  group.setSnow = (cover, autumn = 0) => {
+    const line = snowlineFor(terrain, cover);
+    for (let k = 0; k < tris; k++) {
+      const [slope, cx, cy, cz, valley] = info.subarray(k * 5, k * 5 + 5);
+      const jitter = hashJitter(cx, cz);
+      const snowy = isSnowy(line, cx, cy, cz);
+      if (slope > 47) {
+        col.copy(ROCK).lerp(ROCK_DARK, Math.abs(jitter) * 0.6);
+      } else if (slope > 37) {
+        // Wind-scoured snow (or steep grass) fading gently into rock, so cliffs don't look like stripes.
+        col.copy(snowy ? SNOW_SHADE : GRASS_STEEP).lerp(ROCK, ((slope - 37) / 10) * 0.55);
+      } else if (snowy) {
+        if (valley) col.copy(VALLEY).offsetHSL(0, 0, jitter * 0.015);
+        else {
+          col.copy(SNOW).lerp(SNOW_SHADE, Math.min(1, slope / 45 + Math.abs(jitter) * 0.25));
+          if (cy > terrain.maxHeight * 0.8) col.offsetHSL(0, 0, 0.01);
+        }
+      } else {
+        if (valley) col.copy(MEADOW);
+        else col.copy(GRASS).lerp(GRASS_STEEP, Math.min(1, slope / 37));
+        // Above the trees it thins out to scree.
+        if (cy > treeline) col.lerp(SCREE, Math.min(1, (cy - treeline) / 12) * 0.8);
+        // Patchy, so fall reads as turning leaves and grass, not a flat wash.
+        if (autumn) col.lerp(AUTUMN, autumn * (0.15 + 0.4 * Math.abs(jitter)));
+        col.offsetHSL(0, 0, jitter * 0.02);
+      }
+      for (let v = 0; v < 3; v++) colors.set([col.r, col.g, col.b], k * 9 + v * 3);
+    }
+    colorAttr.needsUpdate = true;
+    skirt.setSnow(cover);
+  };
+  group.setSnow(1);
   return group;
 }
 
@@ -89,7 +141,8 @@ function buildSkirt(terrain) {
   const colors = [];
   const top = new THREE.Color('#5f5869');
   const low = new THREE.Color('#38333f');
-  const snowLip = new THREE.Color('#eef2f8');
+  const snowLip = LIP_SNOW;
+  const lipVerts = [];
   const edges = [
     (k) => [k * c, terrain._rawHeight(k, res), res * c], // near-left edge (z = max)
     (k) => [res * c, terrain._rawHeight(res, k), k * c], // near-right edge (x = max)
@@ -107,6 +160,7 @@ function buildSkirt(terrain) {
     ];
     for (const [p1, p2, p3, color] of tris) {
       for (const v of [p1, p2, p3]) {
+        if (color === snowLip) lipVerts.push(colors.length);
         positions.push(...v);
         colors.push(color.r, color.g, color.b);
       }
@@ -119,7 +173,15 @@ function buildSkirt(terrain) {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.computeVertexNormals();
-  return new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide }));
+  const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide }));
+  // The grass (or snow) lip along the top edge follows the season too.
+  mesh.setSnow = (cover) => {
+    const c = cover > 0.9 ? LIP_SNOW : LIP_GRASS;
+    const arr = geo.attributes.color.array;
+    for (const i of lipVerts) arr.set([c.r, c.g, c.b], i);
+    geo.attributes.color.needsUpdate = true;
+  };
+  return mesh;
 }
 
 function colored(geo, color) {
@@ -139,14 +201,12 @@ export class TreesView {
     const upper = new THREE.ConeGeometry(0.72, 1.3, 6).translate(0, 2.2, 0);
     const cap = new THREE.ConeGeometry(0.38, 0.6, 6).translate(0, 2.75, 0);
     const trunk = new THREE.CylinderGeometry(0.14, 0.18, 0.7, 5).translate(0, 0.35, 0);
-    const geo = mergeGeometries([
-      colored(lower, '#24584a'),
-      colored(upper, '#2f6e57'),
-      colored(cap, '#eef3f8'),
-      colored(trunk, '#6b4a36'),
-    ]);
+    const make = (capColor) =>
+      mergeGeometries([colored(lower, '#24584a'), colored(upper, '#2f6e57'), colored(cap, capColor), colored(trunk, '#6b4a36')]);
+    this.winterGeo = make('#eef3f8');
+    this.summerGeo = make('#3b7a5c');
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
-    this.mesh = new THREE.InstancedMesh(geo, mat, terrain.trees.length);
+    this.mesh = new THREE.InstancedMesh(this.winterGeo, mat, terrain.trees.length);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
@@ -157,6 +217,11 @@ export class TreesView {
     });
     this.revision = -1;
     this.update(true);
+  }
+
+  /** Snow on the treetops only when the snowline is down among the trees. */
+  setSnow(cover) {
+    this.mesh.geometry = cover > 0.6 ? this.winterGeo : this.summerGeo;
   }
 
   update(force = false) {
@@ -274,7 +339,16 @@ export class ContoursView {
 
   /** Faint while exploring, stronger while building, when slope matters most. */
   setEmphasis(on) {
+    this.emphasis = on;
     this.minor.material.color.copy(this.snow).lerp(this.minorInk, on ? 0.55 : 0.25);
     this.major.material.color.copy(this.snow).lerp(this.majorInk, on ? 0.8 : 0.42);
+  }
+
+  /** Blend the lines toward the ground color: snow in winter, grass in summer. */
+  setSummer(summer) {
+    this.snow.set(summer ? '#8aae5c' : '#e6ecf5');
+    this.minorInk.set(summer ? '#4f6b3a' : '#6a82ae');
+    this.majorInk.set(summer ? '#3d5530' : '#4a6090');
+    this.setEmphasis(!!this.emphasis);
   }
 }

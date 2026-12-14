@@ -22,6 +22,7 @@ export const LIFT_ECON = {
     upkeep: 1200,
     upgradeFactor: 1.6,
     research: 'gondola',
+    summerOnly: true,
     blurb: 'Enclosed 8-person cabins: fast, warm, and the guests love it.',
   },
 };
@@ -73,7 +74,7 @@ export function regradeCost(length) {
 export const LODGE_TIERS = [
   { name: 'Warming hut', seats: 15, spend: 8, upkeep: 80, mood: 0 },
   { name: 'Lodge', seats: 40, spend: 16, upkeep: 220, mood: 3, cost: 15000 },
-  { name: 'Grand lodge', seats: 100, spend: 24, upkeep: 500, mood: 6, cost: 45000, milestone: 'guests_100' },
+  { name: 'Grand lodge', seats: 100, spend: 24, upkeep: 500, mood: 6, cost: 45000, milestone: 'guests_100', summerOnly: true },
 ];
 
 // ---------------------------------------------------------------- research
@@ -104,7 +105,30 @@ export const MILESTONES = [
   { id: 'guests_100', name: 'Host 100 guests in one day', unlocks: 'Grand lodge' },
   { id: 'stars_4', name: 'Reach a 4-star reputation', unlocks: 'Gondola cabins research' },
   { id: 'levelups_25', name: 'Help 25 guests level up' },
+  { id: 'first_season', name: 'Finish your first winter' },
+  { id: 'passes_50', name: 'Sell 50 season passes' },
 ];
+
+// ---------------------------------------------------------------- summer
+
+/** A summer month's running costs, as a multiple of one winter day's upkeep (lifts and lodge idle). */
+export const SUMMER_UPKEEP_DAYS = 2.5;
+/** What a summer visitor (hiker, biker, sightseer) spends on lift rides and snacks. */
+export const SUMMER_SPEND = 12;
+
+/** Summer visitors in a month, before the month's own busy-ness. */
+export function summerVisitorBase(lifts, gondolas, stars) {
+  if (!lifts) return 0;
+  return (30 + 55 * lifts + 90 * gondolas) * reputationDemand(stars);
+}
+
+// ---------------------------------------------------------------- season passes
+
+/** How the pass price scales how many guests buy one. Fair pass price = 7 fair tickets. */
+export function passDemand(price, stars) {
+  const fair = fairPrice(stars) * 7;
+  return Math.min(1.4, Math.max(0.05, 1.7 - price / fair));
+}
 
 // ---------------------------------------------------------------- loan
 

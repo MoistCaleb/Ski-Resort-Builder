@@ -29,7 +29,16 @@ import {
   reputationDemand,
   trailBuildCost,
 } from './economy.js';
-import { checkMilestones, closeBooks, earn, initEconomy, spend, startNewDay } from './business.js';
+import { checkMilestones, closeBooks, closeMonth, earn, initEconomy, sellPasses, spend, startNewDay } from './business.js';
+import {
+  MONTH_SECONDS,
+  PRESEASON_MONTHS,
+  SUMMER_MONTHS,
+  WINTER_BUILD_PREMIUM,
+  WINTER_DAYS,
+  summerMonthName,
+  winterDemand,
+} from './seasons.js';
 import { cleanName, normalizeRules } from './rules.js';
 
 import { DAY_END, DAY_START, LIFTS_CLOSE, LIFTS_OPEN, MINUTES_PER_SECOND } from './clock.js';
@@ -42,7 +51,9 @@ export const MAX_GUESTS = 2500;
 export class World {
   /**
    * @param {number|string} seed map number (text is hashed)
-   * @param {object} [options] {mapType, rules, resortName}
+   * @param {object} [options] {mapType, rules, resortName, start}
+   *   start: 'winter' (default) opens on a ski day; 'preseason' starts in the last months
+   *   of summer so there is time to build before opening day (only with seasons on).
    */
   constructor(seed = Date.now() % 1e9, options = {}) {
     this.seedText = String(seed);
@@ -51,6 +62,12 @@ export class World {
     this.mapType = options.mapType || 'classic';
     this.resortName = cleanName(options.resortName) || 'Your resort';
     this.minutesPerSecond = MINUTES_PER_SECOND / this.rules.dayLength;
+    this.monthSeconds = MONTH_SECONDS * this.rules.dayLength;
+    this.hemisphere = options.hemisphere === 'south' ? 'south' : 'north';
+    // phase: 'winter' (ski days) or 'summer' (building months).
+    // day: operating day of this winter; month: summer month (0-based); clock: seconds into it.
+    // started: the first winter has begun; completed: winters finished.
+    this.season = { phase: 'winter', year: 1, day: 1, month: 0, clock: 0, started: true, completed: 0, passesSold: 0 };
     this.terrain = new Terrain({ seed: this.seed, type: this.mapType });
     this.rng = new Rng(this.seed ^ 0x5bd1e995);
     this.nextId = 1;
@@ -65,7 +82,154 @@ export class World {
     this.revision = 0; // bumps whenever lifts/trails change, so views can rebuild
     this.events = []; // short messages for the UI
     initEconomy(this);
+    this._resetSeasonStats();
     this._clearTrees();
+    this._recomputeNetwork();
+    this._startDay();
+    if (options.start === 'preseason' && this.rules.seasons) {
+      this.season.started = false;
+      this._enterSummer(SUMMER_MONTHS - PRESEASON_MONTHS);
+    }
+  }
+
+  // ---------------------------------------------------------------- seasons
+
+  get seasonsOn() {
+    return this.rules.seasons !== false;
+  }
+
+  get inSummer() {
+    return this.season.phase === 'summer';
+  }
+
+  /** Name of the current summer month, e.g. "July". */
+  get monthName() {
+    return summerMonthName(this.hemisphere, this.season.month);
+  }
+
+  /** Summer months left before opening day, counting this one. */
+  get monthsToOpening() {
+    return SUMMER_MONTHS - this.season.month;
+  }
+
+  /** Today's crowd multiplier and holiday name (winter only, with seasons on). */
+  get todayDemand() {
+    if (!this.seasonsOn) return { mult: 1, holiday: null };
+    return winterDemand(this.hemisphere, this.season.day);
+  }
+
+  _resetSeasonStats() {
+    this.seasonStats = {
+      days: 0,
+      visitors: 0,
+      bestDay: 0,
+      tickets: 0,
+      food: 0,
+      passes: 0,
+      passesSold: 0,
+      costs: 0,
+      injuries: 0,
+      levelUps: 0,
+      moodSum: 0,
+      moodCount: 0,
+      reputationStart: this.reputation,
+    };
+  }
+
+  /** Close the lifts and send everyone home for the summer. */
+  _enterSummer(month = 0) {
+    this.skiers.clear();
+    this.arrivals = [];
+    for (const lift of this.lifts.values()) this._resetLiftRuntime(lift);
+    // Anything still being upgraded at the end of winter is finished over the spring.
+    startNewDay(this);
+    this.season.phase = 'summer';
+    this.season.month = month;
+    this.season.clock = 0;
+    this.minutes = 13 * 60;
+    this.phase = 'running';
+    this._recomputeNetwork();
+  }
+
+  _stepSummer(dt) {
+    this.season.clock += dt;
+    if (this.season.clock >= this.monthSeconds) this._endMonth();
+  }
+
+  /** A summer month is over: books, finished projects, then the next month or opening day. */
+  _endMonth({ quiet = false } = {}) {
+    const s = this.season;
+    const name = this.monthName;
+    const report = closeMonth(this, s.month);
+    this.monthReports = [...(this.monthReports || []).slice(-(SUMMER_MONTHS - 1)), { month: s.month, name, ...report }];
+    if (report.finishedResearch) this.notify(`Research done: ${report.finishedResearch.name}.`, 'good');
+    if (!quiet && this.rules.money) {
+      const parts = [];
+      if (report.income) parts.push(`+${money(report.income)} from ${report.visitors} summer visitors`);
+      if (report.costs) parts.push(`−${money(report.costs)} upkeep`);
+      if (parts.length) this.notify(`${name}: ${parts.join(', ')}.`, 'month');
+    }
+    this._checkMilestones();
+    if (report.gameOver || report.loanEvent) {
+      // Stop the clock and show what happened.
+      this.phase = 'summary';
+      this.lastSummary = { type: 'month', day: this.day, monthName: name, finance: { ...report, milestones: [] } };
+      s.clock = 0;
+      if (report.gameOver) return;
+      s.month += 1;
+      if (s.month >= SUMMER_MONTHS) this._preseason();
+      return;
+    }
+    s.month += 1;
+    s.clock = 0;
+    if (s.month >= SUMMER_MONTHS) this._preseason();
+  }
+
+  /** The end of summer: sell season passes, then wait for the player to open the lifts. */
+  _preseason() {
+    const s = this.season;
+    s.month = SUMMER_MONTHS - 1;
+    s.clock = this.monthSeconds;
+    const nextYear = s.started ? s.year + 1 : s.year;
+    s.year = nextYear;
+    const passes = sellPasses(this, this.rng);
+    s.passesSold = passes.sold;
+    this._resetSeasonStats();
+    this.seasonStats.passes = passes.revenue;
+    this.seasonStats.passesSold = passes.sold;
+    this._checkMilestones();
+    const loan = this.lastSummary?.type === 'month' ? this.lastSummary.finance.loanEvent : null;
+    this.phase = 'summary';
+    this.lastSummary = { type: 'preseason', day: this.day, year: s.year, passes, loanEvent: loan, cash: this.cash };
+  }
+
+  /** Skip the rest of the summer: every month's books are still kept. */
+  skipSummer() {
+    if (!this.inSummer || this.phase !== 'running') return;
+    let income = 0;
+    let costs = 0;
+    while (this.inSummer && this.phase === 'running') {
+      this._endMonth({ quiet: true });
+      const r = this.monthReports[this.monthReports.length - 1];
+      income += r.income;
+      costs += r.costs;
+    }
+    if (this.rules.money && (income || costs)) {
+      this.notify(`Rest of the summer: +${money(income)} from summer visitors, −${money(costs)} upkeep.`, 'month');
+    }
+  }
+
+  /** Opening day: the first ski day of a new winter. */
+  _startWinter() {
+    const s = this.season;
+    if (s.started) this.day += 1;
+    s.started = true;
+    s.phase = 'winter';
+    s.day = 1;
+    s.clock = 0;
+    this.skiers.clear();
+    startNewDay(this);
+    for (const lift of this.lifts.values()) this._resetLiftRuntime(lift);
     this._recomputeNetwork();
     this._startDay();
   }
@@ -79,6 +243,10 @@ export class World {
   /** Advance the simulation by `realDt` real seconds (scaled by speed). */
   update(realDt) {
     if (this.phase !== 'running' || this.speed === 0) return;
+    if (this.inSummer) {
+      this._stepSummer(Math.min(realDt, 0.25) * this.speed);
+      return;
+    }
     let remaining = Math.min(realDt, 0.25) * this.speed;
     while (remaining > 1e-6) {
       const dt = Math.min(0.1, remaining);
@@ -162,9 +330,9 @@ export class World {
     const returning = [];
     for (const g of this.guests.values()) {
       if (g.lastMood === null) continue;
-      const p = 0.15 + 0.6 * (g.lastMood / 100);
+      const p = g.pass ? 0.55 + 0.35 * (g.lastMood / 100) : 0.15 + 0.6 * (g.lastMood / 100);
       if (rng.chance(p)) returning.push(g.id);
-      if (returning.length >= count * 0.6) break;
+      if (returning.length >= count * 0.7) break;
     }
     const list = [...returning];
     while (list.length < count) {
@@ -182,25 +350,58 @@ export class World {
   _baseDemand(usable, trails) {
     const size = Math.min(260, 18 + 26 * usable + 5 * trails);
     const price = this.rules.money ? priceDemand(this.ticketPrice, this.reputation) : 1;
-    return Math.round(Math.min(400, size * this.rules.guests * reputationDemand(this.reputation) * price));
+    const season = this.todayDemand.mult;
+    return Math.round(Math.min(480, size * this.rules.guests * reputationDemand(this.reputation) * price * season));
   }
 
   _endDay() {
     this.phase = 'summary';
     const s = this.stats;
     const finance = closeBooks(this);
+    const ss = this.seasonStats;
+    ss.days += 1;
+    ss.visitors += s.visitors;
+    ss.bestDay = Math.max(ss.bestDay, s.visitors);
+    ss.tickets += finance.ledger.tickets;
+    ss.food += finance.ledger.food;
+    ss.costs += finance.ledger.upkeep + finance.ledger.grooming;
+    ss.injuries += s.injuries;
+    ss.levelUps += s.levelUps;
+    ss.moodSum += s.moodSum;
+    ss.moodCount += s.moodCount;
+
+    const seasonEnd = this.seasonsOn && this.season.day >= WINTER_DAYS && !this.gameOver;
+    if (seasonEnd) {
+      this.season.completed += 1;
+      const more = checkMilestones(this);
+      finance.milestones.push(...more);
+    }
     for (const m of finance.milestones) this.notify(`Milestone reached: ${m.name}!`, 'milestone');
     this.lastSummary = {
+      type: 'day',
       day: this.day,
+      seasonDay: this.season.day,
       ...s,
       avgMood: s.moodCount ? Math.round(s.moodSum / s.moodCount) : null,
       finance,
+      seasonEnd,
+      season: seasonEnd ? { ...ss, year: this.season.year, reputation: this.reputation } : null,
+      tomorrow: this.seasonsOn && !seasonEnd ? winterDemand(this.hemisphere, this.season.day + 1) : null,
     };
   }
 
   /** Called by the UI after the day summary. */
   nextDay() {
     if (this.gameOver) return;
+    const last = this.lastSummary;
+    if (last?.type === 'month') {
+      // A summer month that stopped the clock (a rescue loan): carry on with the summer.
+      if (this.inSummer) this.phase = 'running';
+      return;
+    }
+    if (last?.type === 'preseason') return this._startWinter();
+    if (last?.seasonEnd) return this._enterSummer(0);
+    this.season.day += 1;
     this.day += 1;
     this.skiers.clear();
     this._forgetOldGuests();
@@ -237,14 +438,21 @@ export class World {
       pose: 'walk',
       speed: 0,
     };
-    // Everyone buys a lift ticket. A good deal cheers them up; a steep price stings.
-    earn(this, this.ticketPrice, 'tickets');
-    const fair = fairPrice(this.reputation);
-    const deal = this.rules.money ? (fair - this.ticketPrice) / fair : 0;
-    skier.mood += Math.max(-15, Math.min(8, deal * 25));
-    skier.paid = this.ticketPrice;
-    if (deal < -0.25) skier.thoughts.push(`${money(this.ticketPrice)} for a lift ticket? Pricey.`);
-    else if (deal > 0.2) skier.thoughts.push('What a bargain of a lift ticket!');
+    if (guest.pass) {
+      // Season pass holders already paid; they just love being here.
+      skier.paid = 0;
+      skier.mood += 3;
+      this.stats.passVisits = (this.stats.passVisits || 0) + 1;
+    } else {
+      // Everyone else buys a lift ticket. A good deal cheers them up; a steep price stings.
+      earn(this, this.ticketPrice, 'tickets');
+      const fair = fairPrice(this.reputation);
+      const deal = this.rules.money ? (fair - this.ticketPrice) / fair : 0;
+      skier.mood += Math.max(-15, Math.min(8, deal * 25));
+      skier.paid = this.ticketPrice;
+      if (deal < -0.25) skier.thoughts.push(`${money(this.ticketPrice)} for a lift ticket? Pricey.`);
+      else if (deal > 0.2) skier.thoughts.push('What a bargain of a lift ticket!');
+    }
     guest.visits += 1;
     guest.lastDay = this.day;
     if (guest.visits === 1) this.stats.newGuests += 1;
@@ -279,6 +487,10 @@ export class World {
     const plan = planLift(this.terrain, a, b);
     if (plan.ok) {
       plan.cost = liftBuildCost(plan.lift.length);
+      if (this.seasonsOn && !this.inSummer) {
+        plan.winterPremium = true;
+        plan.cost = Math.round((plan.cost * WINTER_BUILD_PREMIUM) / 100) * 100;
+      }
       plan.upkeep = LIFT_ECON[plan.lift.type].upkeep;
     }
     return plan;

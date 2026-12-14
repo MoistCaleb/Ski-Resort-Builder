@@ -177,9 +177,13 @@ test('regrading takes the edge off a steep trail', () => {
   const { w, trail } = demoWorld();
   w.research.done.add('earthworks');
   const before = trail.maxSlope;
+  // Earthworks are a summer project.
+  assert.ok(!buyUpgrade(w, { kind: 'trail', id: trail.id }, 'trail:regrade').ok);
+  w._enterSummer(0);
   assert.ok(buyUpgrade(w, { kind: 'trail', id: trail.id }, 'trail:regrade').ok);
-  while (w.phase === 'running') w.update(0.25);
-  w.nextDay();
+  assert.ok(!trail.closed, 'summer work does not close the trail');
+  w.update(0.25);
+  for (let k = 0; k < 100 && w.season.month === 0; k++) w.update(0.25);
   assert.equal(trail.regrade, 1);
   assert.ok(trail.maxSlope <= before - 2.99);
   assert.ok(trail.slopes.every((d) => d <= trail.maxSlope + 1e-9));
@@ -236,7 +240,12 @@ test('rules: all unlocked, no injuries, keep going when broke', () => {
   }
   w.addTrail(pts);
   lift.type = 'hsquad';
-  assert.equal(upgradeOptions(w, { kind: 'lift', id: lift.id })[0].locked, null);
+  // Everything is unlocked, but a gondola is still a summer project.
+  assert.match(upgradeOptions(w, { kind: 'lift', id: lift.id })[0].locked, /Summer/);
+  const endless = new World(1, { rules: { unlockAll: true, seasons: false } });
+  const l2 = endless.addLift({ x: 128, z: 128 }, { x: 60, z: 60 }).lift;
+  l2.type = 'hsquad';
+  assert.equal(upgradeOptions(endless, { kind: 'lift', id: l2.id })[0].locked, null);
   w.cash = -50000;
   while (w.phase === 'running') w.update(0.25);
   assert.equal(w.lastSummary.injuries, 0);
@@ -305,4 +314,100 @@ test('the guest book forgets the oldest guests but keeps renamed ones', () => {
   assert.equal(w.guests.size, 5);
   assert.ok(w.guests.has(1000), 'renamed guest kept');
   assert.ok(w.guests.has(1029) && !w.guests.has(1001), 'most recent kept');
+});
+
+// ---------------------------------------------------------------- seasons
+
+import { WINTER_DAYS, SUMMER_MONTHS, PRESEASON_MONTHS, winterDemand, winterDateLabel, summerMonthName } from '../src/sim/seasons.js';
+
+function runDay(w) {
+  for (let k = 0; k < 6000 && w.phase === 'running'; k++) w.update(0.25);
+}
+
+test('a new resort starts in late summer and opens in winter', () => {
+  const w = new World(3, { start: 'preseason' });
+  assert.equal(w.season.phase, 'summer');
+  assert.equal(w.monthsToOpening, PRESEASON_MONTHS);
+  assert.equal(w.monthName, 'September');
+  assert.equal(w.skiers.size, 0);
+  const cash = w.cash;
+  for (let k = 0; k < 2000 && w.phase === 'running'; k++) w.update(0.25);
+  assert.equal(w.lastSummary.type, 'preseason');
+  assert.equal(w.season.year, 1);
+  // No lifts: no summer visitors, just the warming hut's upkeep.
+  assert.equal(w.cash, cash - 3 * 200);
+  w.nextDay();
+  assert.equal(w.season.phase, 'winter');
+  assert.equal(w.season.day, 1);
+  assert.equal(w.day, 1);
+});
+
+test('a winter runs WINTER_DAYS days, then summer, passes and a new year', () => {
+  const { w } = demoWorld();
+  for (let d = 1; d < WINTER_DAYS; d++) {
+    runDay(w);
+    assert.ok(!w.lastSummary.seasonEnd);
+    w.nextDay();
+  }
+  runDay(w);
+  const last = w.lastSummary;
+  assert.ok(last.seasonEnd && last.season.days === WINTER_DAYS);
+  assert.ok(last.season.visitors > 0);
+  assert.ok(w.milestones.has('first_season'));
+  w.nextDay();
+  assert.equal(w.season.phase, 'summer');
+  assert.equal(w.skiers.size, 0);
+  // Summer: the lift earns a little and costs a little each month.
+  const before = w.cash;
+  for (let k = 0; k < 200 && w.season.month === 0; k++) w.update(0.25);
+  const june = w.monthReports.at(-1);
+  assert.ok(june.costs > 0 && june.income > 0);
+  assert.equal(Math.round(w.cash - before), june.income - june.costs);
+  w.skipSummer();
+  assert.equal(w.lastSummary.type, 'preseason');
+  assert.equal(w.season.year, 2);
+  assert.ok(w.lastSummary.passes.sold > 0, 'happy guests buy season passes');
+  const holders = [...w.guests.values()].filter((g) => g.pass).length;
+  assert.equal(holders, w.lastSummary.passes.sold);
+  w.nextDay();
+  assert.equal(w.season.phase, 'winter');
+  assert.equal(w.day, WINTER_DAYS + 1);
+  runDay(w);
+  assert.ok(w.stats.passVisits > 0, 'pass holders come back');
+});
+
+test('holidays bring crowds, and winter construction costs more', () => {
+  assert.equal(winterDemand('north', 5).holiday, 'Christmas holidays');
+  assert.ok(winterDemand('north', 5).mult > winterDemand('north', 1).mult);
+  assert.equal(winterDateLabel('north', 1), 'Early-Dec');
+  assert.equal(summerMonthName('north', 0), 'May');
+  assert.equal(summerMonthName('south', 0), 'November');
+  const winter = new World(1);
+  const summer = new World(1, { start: 'preseason' });
+  const a = winter.planLift({ x: 128, z: 128 }, { x: 60, z: 60 });
+  const b = summer.planLift({ x: 128, z: 128 }, { x: 60, z: 60 });
+  assert.ok(a.cost > b.cost && a.winterPremium);
+  const endless = new World(1, { rules: { seasons: false } });
+  assert.equal(endless.planLift({ x: 128, z: 128 }, { x: 60, z: 60 }).cost, b.cost);
+});
+
+test('endless winter never ends', () => {
+  const w = new World(1, { rules: { seasons: false }, start: 'preseason' });
+  assert.equal(w.season.phase, 'winter');
+  w.season.day = WINTER_DAYS;
+  runDay(w);
+  assert.ok(!w.lastSummary.seasonEnd);
+  w.nextDay();
+  assert.equal(w.season.phase, 'winter');
+});
+
+test('a summer save loads back in summer', () => {
+  const w = new World(5, { start: 'preseason' });
+  w.update(0.25);
+  const back = loadWorld(saveToJson(w));
+  assert.equal(back.season.phase, 'summer');
+  assert.equal(back.monthName, w.monthName);
+  assert.ok(Math.abs(back.season.clock - w.season.clock) < 0.01);
+  for (let k = 0; k < 2000 && back.phase === 'running'; k++) back.update(0.25);
+  assert.equal(back.lastSummary.type, 'preseason');
 });

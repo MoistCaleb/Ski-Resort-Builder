@@ -4,10 +4,10 @@
 import { World } from './world.js';
 import { Rng } from './rng.js';
 
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 
 // Guests are the bulk of a save, so they are stored as rows in this column order.
-const GUEST_FIELDS = ['id', 'name', 'skill', 'preference', 'visits', 'lastMood', 'jacket', 'pants', 'hat', 'totalRuns', 'lastDay', 'named'];
+const GUEST_FIELDS = ['id', 'name', 'skill', 'preference', 'visits', 'lastMood', 'jacket', 'pants', 'hat', 'totalRuns', 'lastDay', 'named', 'pass'];
 
 // Runtime-only trail fields that are rebuilt on load.
 const TRAIL_SKIP = new Set(['bounds', 'skiing', 'crowd']);
@@ -34,7 +34,12 @@ export function serializeWorld(world) {
     mapType: world.mapType,
     rules: { ...world.rules },
     resortName: world.resortName,
+    hemisphere: world.hemisphere,
     state: {
+      season: world.season,
+      seasonStats: world.seasonStats,
+      monthReports: world.monthReports || [],
+      passPrice: world.passPrice,
       day: world.day,
       minutes: world.minutes,
       phase: world.phase,
@@ -74,6 +79,12 @@ export function saveSummary(data) {
   return {
     resortName: data.resortName,
     day: data.state.day,
+    year: data.state.season?.year || 1,
+    phase: data.state.season?.phase || 'winter',
+    month: data.state.season?.month ?? 0,
+    seasonDay: data.state.season?.day ?? data.state.day,
+    seasons: data.v >= 2 && data.rules.seasons !== false,
+    hemisphere: data.hemisphere || 'north',
     cash: data.state.cash,
     money: data.rules.money,
     mapType: data.mapType,
@@ -92,7 +103,9 @@ export function loadWorld(data) {
   if (!data || typeof data !== 'object' || !data.state) throw new Error('This is not a saved game.');
   if (data.v > SAVE_VERSION) throw new Error('This save is from a newer version of the game.');
 
-  const world = new World(data.seed, { mapType: data.mapType, rules: data.rules, resortName: data.resortName });
+  // Version 1 saves came before seasons: they carry on as endless winter.
+  const rules = data.v < 2 ? { ...data.rules, seasons: false } : data.rules;
+  const world = new World(data.seed, { mapType: data.mapType, rules, resortName: data.resortName, hemisphere: data.hemisphere });
   const s = data.state;
 
   world.lifts = new Map(data.lifts.map((l) => [l.id, { ...l }]));
@@ -121,6 +134,11 @@ export function loadWorld(data) {
   world.rng.state = s.rng >>> 0;
   world.cash = s.cash;
   world.ticketPrice = s.ticketPrice;
+  if (s.passPrice) world.passPrice = s.passPrice;
+  if (s.season) world.season = { ...world.season, ...s.season };
+  else world.season.day = s.day;
+  if (s.seasonStats) world.seasonStats = { ...world.seasonStats, ...s.seasonStats };
+  world.monthReports = s.monthReports || [];
   world.reputation = s.reputation;
   world.loan = s.loan;
   world.loanUsed = s.loanUsed;

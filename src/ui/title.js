@@ -7,6 +7,7 @@ import { posterSvg } from './art.js';
 import { esc } from './hud.js';
 import { hashString } from '../sim/rng.js';
 import { money } from '../sim/economy.js';
+import { summerMonthName, winterDateLabel } from '../sim/seasons.js';
 
 const STORE = 'ski-resort-builder.setup';
 
@@ -26,6 +27,14 @@ function ago(t) {
   const d = Math.floor(s / 86400);
   if (d < 14) return d === 1 ? 'yesterday' : `${d} days ago`;
   return new Date(t).toLocaleDateString();
+}
+
+/** Where in the year a save is: "Summer, July · year 2", "Mid-Jan · year 1" or "Day 12". */
+function whenText(m) {
+  if (!m.seasons) return `Day ${Number(m.day) || 1}`;
+  const year = Number(m.year) || 1;
+  if (m.phase === 'summer') return `${summerMonthName(m.hemisphere, Number(m.month) || 0)}, year ${year}`;
+  return `${winterDateLabel(m.hemisphere, Number(m.seasonDay) || 1)}, year ${year}`;
 }
 
 function count(n, word) {
@@ -155,7 +164,7 @@ export class TitleScreen {
         return `<div class="save-row">
           <button class="save-open" data-act="load" data-id="${esc(m.id)}">
             <b>${esc(m.resortName)}</b>
-            <span>Day ${Number(m.day) || 1} · ${esc(cash)} · ${count(m.lifts, 'lift')}, ${count(m.trails, 'trail')}</span>
+            <span>${esc(whenText(m))} · ${esc(cash)} · ${count(m.lifts, 'lift')}, ${count(m.trails, 'trail')}</span>
             <small>${esc(map)} · saved ${esc(ago(m.savedAt || 0))}</small>
           </button>
           <button class="icon-plain save-delete" data-act="delete" data-id="${esc(m.id)}" aria-label="Delete ${esc(m.resortName)}">${TRASH}</button>

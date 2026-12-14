@@ -1,5 +1,7 @@
 // On-screen UI: top bar, tool bar, hints, info cards, toasts and the day summary.
 
+import { winterDateLabel } from '../sim/seasons.js';
+
 export const ICONS = {
   star: '<svg viewBox="0 0 24 24"><path d="M12 2.8l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.2l-5.7 3.1 1.2-6.4-4.7-4.4 6.4-.8z" fill="currentColor"/></svg>',
   lock: '<svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2" fill="currentColor"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" fill="none" stroke="currentColor" stroke-width="2.4"/></svg>',
@@ -20,6 +22,8 @@ export const ICONS = {
     '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3" fill="currentColor"/><circle cx="17" cy="9" r="2.4" fill="currentColor" opacity=".7"/><path d="M3 20c0-4 3-6 6-6s6 2 6 6zM14 20c0-3 1.5-4.6 3-4.6S21 17 21 20z" fill="currentColor"/></svg>',
   menu: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   coin: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="currentColor"/><path d="M14.8 9.2c-.5-.9-1.5-1.4-2.8-1.4-1.6 0-2.7.8-2.7 2 0 2.8 5.6 1.4 5.6 4.3 0 1.2-1.2 2.1-2.9 2.1-1.4 0-2.5-.6-3-1.6M12 6.2v1.6M12 16.2v1.6" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  leaf: '<svg viewBox="0 0 24 24"><path d="M5 19c0-8 5-14 15-15-1 10-7 15-15 15z" fill="currentColor"/><path d="M4 20l8-8" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  flake: '<svg viewBox="0 0 24 24"><path d="M12 2.5v19M3.8 7.2l16.4 9.6M3.8 16.8l16.4-9.6M9.5 3.8 12 6.2l2.5-2.4M9.5 20.2 12 17.8l2.5 2.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   sun: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
 };
 
@@ -94,8 +98,17 @@ export class Hud {
     for (const [m, b] of Object.entries(this.toolButtons)) b.classList.toggle('active', m === mode);
   }
 
-  setHint(text) {
+  /** action: optional {label, act} for a button under the text. */
+  setHint(text, action = null) {
+    const key = `${text}|${action?.label || ''}`;
+    if (key === this._hintKey) return;
+    this._hintKey = key;
     this.hint.textContent = text || '';
+    if (action) {
+      const b = el('button', 'btn hint-btn', esc(action.label));
+      b.dataset.act = action.act;
+      this.hint.append(b);
+    }
     this.hint.classList.toggle('hidden', !text);
   }
 
@@ -111,10 +124,22 @@ export class Hud {
   }
 
   update(world) {
-    const evening = world.minutes >= 16 * 60;
-    this.clock.innerHTML = `${ICONS.sun}<b>Day ${world.day}</b><span>${world.clockText()}</span>${
-      evening ? '<em>closed</em>' : world.liftsOpen ? '' : '<em>opens 9 AM</em>'
-    }`;
+    let clock;
+    if (world.inSummer) {
+      const n = world.monthsToOpening;
+      const progress = Math.min(100, (world.season.clock / world.monthSeconds) * 100);
+      const month = world.monthName.slice(0, 3);
+      clock = `${ICONS.leaf}<b>${month}</b><span>${n <= 1 ? 'opening next' : `${n} mo to opening`}</span><i class="month-bar" style="width:${progress.toFixed(1)}%"></i>`;
+    } else {
+      const evening = world.minutes >= 16 * 60;
+      const date = world.seasonsOn ? winterDateLabel(world.hemisphere, world.season.day) : `Day ${world.day}`;
+      const holiday = world.seasonsOn && world.todayDemand.holiday;
+      const note = evening ? '<em>closed</em>' : world.liftsOpen ? (holiday ? '<em>holidays</em>' : '') : '<em>opens 9 AM</em>';
+      clock = `${world.seasonsOn ? ICONS.flake : ICONS.sun}<b>${date}</b><span>${world.clockText()}</span>${note}`;
+    }
+    if (this.clock.innerHTML !== clock) this.clock.innerHTML = clock;
+    this.clock.classList.toggle('summer', world.inSummer);
+    this.people.classList.toggle('hidden', world.inSummer);
     this.people.innerHTML = `${ICONS.people}<b>${world.skiers.size}</b><span>on the mountain</span>`;
     const cash = Math.round(world.cash);
     const money = `${cash < 0 ? '-' : ''}$${Math.abs(cash).toLocaleString('en-US')}`;

@@ -52,7 +52,7 @@ export class SkiersView {
 
     this.ring = new THREE.Mesh(
       new THREE.RingGeometry(0.9, 1.25, 24).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: '#ffd23f', depthTest: false, transparent: true }),
+      new THREE.MeshBasicMaterial({ color: '#e03c31', depthTest: false, transparent: true }),
     );
     this.ring.renderOrder = 10;
     this.ring.visible = false;

@@ -13,9 +13,9 @@ export const CAMERA_DIR = new THREE.Vector3(
 // Light through the day: [minutes, sky top, sky horizon, sun color, sun intensity, ambient intensity]
 const SKY = [
   [6.5 * 60, '#27305a', '#6b5f8f', '#ffb38a', 0.6, 0.5],
-  [8 * 60, '#78acd9', '#e9dcd2', '#ffeedb', 2.7, 1.0],
-  [9.5 * 60, '#6aa6db', '#cfe6f6', '#fff2de', 2.9, 1.05],
-  [14.5 * 60, '#6aa6db', '#d3e7f5', '#fff0d8', 2.9, 1.05],
+  [8 * 60, '#6c9fd6', '#ead9cf', '#ffeedb', 2.7, 1.0],
+  [9.5 * 60, '#5e9fe2', '#cfe5f7', '#fff2de', 2.9, 1.05],
+  [14.5 * 60, '#5e9fe2', '#d4e7f7', '#fff0d8', 2.9, 1.05],
   [16 * 60, '#7d9fd0', '#f5cfb0', '#ffc690', 2.5, 0.95],
   [17 * 60, '#5b5f9c', '#f0a98c', '#ff9f78', 1.6, 0.8],
   [18.5 * 60, '#1f2650', '#4a4a7e', '#9da0dd', 0.5, 0.55],
@@ -41,7 +41,7 @@ export class SceneView {
     this.maxZoom = 9;
 
     // Cool sky light from above, blue-grey bounce from below, so shade reads as cold snow.
-    this.hemi = new THREE.HemisphereLight('#dfe9ff', '#6f7fa3', 1.05);
+    this.hemi = new THREE.HemisphereLight('#e2ebff', '#6a6fa8', 1.05);
     this.scene.add(this.hemi);
     // Low sun from the right: slopes facing it glow, the others fall into blue shade.
     this.sun = new THREE.DirectionalLight('#fff2de', 2.9);

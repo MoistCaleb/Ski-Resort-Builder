@@ -1,21 +1,36 @@
+/*
+  Visual identity: a ski area's own signage.
+  White enamel sign panels with a heavy ink edge, highway-sign lettering (Barlow),
+  ski-patrol red as the one accent, a lift ticket for money, punched stamps for goals.
+  The difficulty colors (green, blue, black) are reserved for trails.
+*/
+
 :root {
-  --ink: #253046;
-  --muted: #6b7489;
-  --paper: rgba(255, 252, 246, 0.94);
-  --line: rgba(37, 48, 70, 0.12);
-  --accent: #e0703a;
-  --accent-dark: #c4592a;
-  --danger: #d64545;
-  --green: #3aa356;
-  --blue: #2f6fd6;
-  --shadow: 0 6px 20px rgba(30, 40, 70, 0.18);
-  --radius: 16px;
+  --ink: #1d1a22;
+  --ink-2: #4d4a57;
+  --muted: #6f6c7a;
+  --panel: #ffffff;
+  --panel-2: #eef1f5;
+  --rule: #d9dde4;
+  --red: #e03c31;
+  --red-dark: #b42a21;
+  --sky: #8fc3ee;
+  --green: #2e8b4e;
+  --blue: #2c6bd6;
+  --black: #1d1a22;
+  --edge: 2px solid var(--ink);
+  --lift: 0 3px 0 var(--ink);
+  --r: 8px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --sign: 'Barlow Condensed', 'Arial Narrow', 'Roboto Condensed', sans-serif;
+  --text: 'Barlow', 'Helvetica Neue', Arial, sans-serif;
+  color-scheme: light;
 }
 
 * {
   box-sizing: border-box;
+  min-width: 0;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -24,12 +39,13 @@ body {
   margin: 0;
   height: 100%;
   overflow: hidden;
-  background: #a9d3f0;
-  font-family: ui-rounded, 'SF Pro Rounded', 'Nunito', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  background: var(--sky);
+  font: 500 15px/1.4 var(--text);
   color: var(--ink);
   overscroll-behavior: none;
   user-select: none;
   -webkit-user-select: none;
+  font-variant-numeric: tabular-nums;
 }
 
 canvas#game {
@@ -54,6 +70,12 @@ canvas#game {
   border: none;
   background: none;
   cursor: pointer;
+  padding: 0;
+}
+
+#ui button:focus-visible {
+  outline: 3px solid var(--red);
+  outline-offset: 2px;
 }
 
 svg {
@@ -62,7 +84,7 @@ svg {
   flex: none;
 }
 
-/* ---------- top bar ---------- */
+/* ---------- top bar: small signs ---------- */
 
 .topbar {
   position: absolute;
@@ -78,13 +100,18 @@ svg {
 .top-left,
 .top-right {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
   align-items: center;
 }
 
 .top-right {
   flex-wrap: nowrap;
+  flex: none;
+}
+
+.pill {
+  flex: none;
 }
 
 .pill {
@@ -92,46 +119,82 @@ svg {
   display: flex;
   align-items: center;
   gap: 6px;
-  background: var(--paper);
-  border-radius: 999px;
-  padding: 7px 12px;
-  box-shadow: var(--shadow);
-  font-size: 14px;
+  height: 40px;
+  background: var(--panel);
+  border: var(--edge);
+  border-radius: var(--r);
+  box-shadow: var(--lift);
+  padding: 0 10px;
+  font: 700 18px/1 var(--sign);
   white-space: nowrap;
 }
 
 .pill span {
+  font: 500 14px/1 var(--text);
   color: var(--muted);
 }
 
 .pill em {
+  font: 600 13px/1 var(--text);
   font-style: normal;
-  font-size: 12px;
-  background: #f2e6da;
-  color: #9a5b2e;
-  padding: 2px 7px;
-  border-radius: 999px;
+  color: var(--red-dark);
 }
 
 .clock svg {
-  color: #f0a530;
+  color: var(--red);
 }
 
 .people svg {
-  color: #5a7bb5;
+  color: var(--ink-2);
+}
+
+/* The lift ticket: red card, punched notches, a perforation before the stars. */
+#ui .money {
+  height: 40px;
+  padding: 0 14px;
+  gap: 0;
+  background: var(--red);
+  color: #fff;
+  border: none;
+  border-radius: 5px;
+  box-shadow: none;
+  -webkit-mask: radial-gradient(circle 6px at 0 50%, #0000 98%, #000) left / 51% 100% no-repeat,
+    radial-gradient(circle 6px at 100% 50%, #0000 98%, #000) right / 51% 100% no-repeat;
+  mask: radial-gradient(circle 6px at 0 50%, #0000 98%, #000) left / 51% 100% no-repeat,
+    radial-gradient(circle 6px at 100% 50%, #0000 98%, #000) right / 51% 100% no-repeat;
+}
+
+.money b {
+  font: 700 20px/1 var(--sign);
+  padding-right: 10px;
+}
+
+#ui .money .stars {
+  font: 700 18px/1 var(--sign);
+  color: #fff;
+  padding-left: 10px;
+  border-left: 2px dashed rgba(255, 255, 255, 0.75);
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.money .stars svg {
+  width: 14px;
+  height: 14px;
 }
 
 .speeds {
-  padding: 3px;
+  padding: 0 3px;
   gap: 2px;
 }
 
 .speed {
   min-width: 34px;
-  height: 32px;
-  border-radius: 999px;
-  font-weight: 700;
-  font-size: 14px;
+  height: 30px;
+  border-radius: 5px;
+  font: 700 18px/1 var(--sign);
   display: grid;
   place-items: center;
 }
@@ -143,17 +206,18 @@ svg {
 
 #ui .speed.active {
   background: var(--ink);
-  color: #fff !important;
+  color: #fff;
 }
 
-.icon-btn {
+#ui .icon-btn {
   width: 40px;
-  height: 40px;
   padding: 0;
   justify-content: center;
+  background: var(--panel);
+  border: var(--edge);
 }
 
-/* ---------- tool bar ---------- */
+/* ---------- tool bar: a row of trail signs ---------- */
 
 .toolbar {
   position: absolute;
@@ -161,27 +225,26 @@ svg {
   transform: translateX(-50%);
   bottom: calc(12px + var(--safe-bottom));
   display: flex;
-  gap: 4px;
-  padding: 5px;
-  background: var(--paper);
-  border-radius: 22px;
-  box-shadow: var(--shadow);
+  gap: 6px;
+  padding: 6px;
+  background: var(--ink);
+  border-radius: 12px;
   pointer-events: auto;
 }
 
-.tool {
-  width: 72px;
+#ui .tool {
+  width: 70px;
   height: 58px;
-  border-radius: 17px;
+  border-radius: 7px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted) !important;
-  transition: background 0.15s, color 0.15s;
+  gap: 2px;
+  font: 700 16px/1 var(--sign);
+  color: #fff;
+  background: #34303b;
+  transition: background 0.12s;
 }
 
 .tool svg {
@@ -190,8 +253,7 @@ svg {
 }
 
 #ui .tool.active {
-  background: var(--accent);
-  color: #fff !important;
+  background: var(--red);
 }
 
 /* ---------- hint & toast ---------- */
@@ -200,16 +262,17 @@ svg {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  bottom: calc(88px + var(--safe-bottom));
+  bottom: calc(86px + var(--safe-bottom));
   max-width: min(92vw, 460px);
   width: max-content;
   text-align: center;
-  background: rgba(37, 48, 70, 0.82);
-  color: #fff;
-  font-size: 14px;
-  line-height: 1.35;
+  background: var(--panel);
+  border: var(--edge);
+  border-radius: var(--r);
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.3;
   padding: 8px 14px;
-  border-radius: 14px;
 }
 
 .hint.hidden {
@@ -220,17 +283,20 @@ svg {
   position: absolute;
   left: 50%;
   top: calc(64px + var(--safe-top));
-  transform: translate(-50%, -10px);
+  transform: translate(-50%, -8px);
   max-width: min(92vw, 440px);
   width: max-content;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   background: var(--ink);
   color: #fff;
-  padding: 10px 16px;
-  border-radius: 14px;
-  font-size: 14px;
-  box-shadow: var(--shadow);
+  padding: 10px 14px;
+  border-radius: var(--r);
+  font-size: 15px;
+  line-height: 1.3;
   opacity: 0;
-  transition: opacity 0.2s, transform 0.2s;
+  transition: opacity 0.18s, transform 0.18s;
 }
 
 .toast.show {
@@ -238,28 +304,61 @@ svg {
   transform: translate(-50%, 0);
 }
 
+.toast::before {
+  content: '';
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+}
+
 .toast.error {
-  background: var(--danger);
+  background: var(--red);
 }
 
-.toast.good {
-  background: var(--green);
+.toast.good::before {
+  background: #7fd69a;
 }
 
-/* ---------- card ---------- */
+.toast.milestone {
+  background: var(--panel);
+  color: var(--ink);
+  border: var(--edge);
+  box-shadow: var(--lift);
+  font-weight: 600;
+}
+
+.toast.milestone::before {
+  width: 26px;
+  height: 26px;
+  background: var(--red)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 20V4M7 5h10l-3 4 3 4H7' fill='none' stroke='white' stroke-width='2.2' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E")
+    center / 16px no-repeat;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast,
+  #ui .tool {
+    transition: none;
+  }
+}
+
+/* ---------- card: an enamel sign panel ---------- */
 
 .card {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  bottom: calc(84px + var(--safe-bottom));
+  bottom: calc(86px + var(--safe-bottom));
   width: min(94vw, 420px);
   max-height: 54vh;
   overflow-y: auto;
-  background: var(--paper);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
-  padding: 14px 16px 14px;
+  background: var(--panel);
+  border: var(--edge);
+  border-radius: 10px;
+  box-shadow: 0 4px 0 var(--ink);
+  padding: 14px 16px;
   pointer-events: auto;
 }
 
@@ -271,73 +370,94 @@ body.card-open .hint {
   display: none;
 }
 
-.card-close {
+#ui .card-close {
   position: absolute;
-  top: 6px;
+  top: 8px;
   right: 8px;
-  width: 34px;
-  height: 34px;
-  font-size: 24px !important;
-  line-height: 1;
-  color: var(--muted) !important;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--ink-2);
 }
 
-.card h2 {
-  margin: 0 30px 2px 0;
-  font-size: 19px;
+.card-close svg {
+  width: 18px;
+  height: 18px;
+}
+
+.card h2,
+.modal-box h2 {
+  margin: 0 36px 2px 0;
+  font: 700 27px/1.05 var(--sign);
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.card .sub {
+.card .sub,
+.modal-box .sub {
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
   margin-bottom: 10px;
 }
 
+/* Figures read like the numbers on a trail sign: big and condensed, no boxes. */
 .stats {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-  margin: 8px 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 10px 0;
+  border-top: var(--edge);
+  border-bottom: 1px solid var(--rule);
 }
 
 .stat {
-  background: rgba(37, 48, 70, 0.05);
-  border-radius: 10px;
-  padding: 6px 8px;
+  padding: 8px 10px;
+  border-left: 1px solid var(--rule);
+}
+
+.stat:nth-child(3n + 1) {
+  padding-left: 0;
+  border-left: none;
+}
+
+.stat:nth-child(n + 4) {
+  border-top: 1px solid var(--rule);
 }
 
 .stat b {
   display: block;
-  font-size: 16px;
+  font: 700 25px/1.05 var(--sign);
 }
 
 .stat span {
-  font-size: 11px;
+  font-size: 13px;
   color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
 }
 
 .row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 14px;
-  padding: 3px 0;
+  font-size: 15px;
+  padding: 4px 0;
   gap: 10px;
 }
 
-.row span:first-child {
+.row > span:first-child {
   color: var(--muted);
+}
+
+.row b {
+  font-weight: 600;
+  text-align: right;
 }
 
 .bar {
   height: 8px;
-  border-radius: 999px;
-  background: rgba(37, 48, 70, 0.1);
+  border-radius: 2px;
+  background: var(--panel-2);
   overflow: hidden;
   flex: 1;
   max-width: 170px;
@@ -346,13 +466,13 @@ body.card-open .hint {
 .bar i {
   display: block;
   height: 100%;
-  border-radius: 999px;
 }
 
 .swatch {
   width: 14px;
-  height: 14px;
-  border-radius: 4px;
+  height: 18px;
+  border-radius: 3px;
+  border: 2px solid var(--ink);
   display: inline-block;
   flex: none;
 }
@@ -363,14 +483,14 @@ body.card-open .hint {
 
 .meters {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-  margin: 6px 0 4px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 8px 0 6px;
 }
 
 .meter span {
   display: block;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--muted);
   margin-bottom: 4px;
   white-space: nowrap;
@@ -383,56 +503,87 @@ body.card-open .hint {
 }
 
 .doing {
-  margin: 6px 0 2px;
-  font-weight: 600;
-  font-size: 14px;
+  margin: 8px 0 2px;
+  font-weight: 700;
+  font-size: 15px;
 }
 
 .thoughts {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   padding: 0;
   list-style: none;
 }
 
 .thoughts li {
-  font-size: 13px;
+  font-size: 15px;
+  font-style: italic;
   color: var(--ink);
-  background: #eef3fb;
-  border-radius: 12px 12px 12px 3px;
-  padding: 6px 10px;
-  margin-top: 5px;
-  width: fit-content;
-  max-width: 100%;
+  border-left: 3px solid var(--ink);
+  padding: 2px 0 2px 10px;
+  margin-top: 6px;
 }
 
 .thoughts li:not(:first-child) {
-  opacity: 0.6;
+  color: var(--muted);
+  border-left-color: var(--rule);
+}
+
+.warn,
+.status,
+.good-note {
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 14px;
+  margin-top: 8px;
+  border: 2px solid;
 }
 
 .warn {
-  background: #fdeee4;
-  color: #9a4a1d;
-  padding: 7px 10px;
-  border-radius: 10px;
-  font-size: 13px;
-  margin-top: 8px;
+  background: #fff;
+  border-color: var(--red);
+  color: var(--red-dark);
+}
+
+.status {
+  background: #fff6d8;
+  border-color: #e9b93a;
+  color: #6b4d00;
+}
+
+.good-note {
+  background: #fff;
+  border-color: var(--ink);
+  color: var(--ink);
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.good-note svg {
+  color: var(--red);
 }
 
 .badge {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
-  font-weight: 700;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: #eef0f4;
+  font: 700 16px/1 var(--sign);
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--ink);
+  color: #fff;
 }
 
+.badge .up {
+  color: #7fd69a;
+}
+
+/* Difficulty symbols, as painted on trail signs. */
 .sym {
   display: inline-block;
-  width: 14px;
-  height: 14px;
+  width: 18px;
+  height: 18px;
+  flex: none;
 }
 
 .sym.green {
@@ -445,13 +596,12 @@ body.card-open .hint {
 }
 
 .sym.black {
-  background: #1d1f24;
-  transform: rotate(45deg) scale(0.8);
+  background: var(--black);
+  transform: rotate(45deg) scale(0.78);
 }
 
 .sym.double {
-  width: 26px;
-  background: linear-gradient(90deg, transparent 0 0);
+  width: 30px;
   position: relative;
 }
 
@@ -460,9 +610,9 @@ body.card-open .hint {
   content: '';
   position: absolute;
   top: 2px;
-  width: 10px;
-  height: 10px;
-  background: #1d1f24;
+  width: 13px;
+  height: 13px;
+  background: var(--black);
   transform: rotate(45deg);
 }
 
@@ -471,32 +621,42 @@ body.card-open .hint {
 }
 
 .sym.double::after {
-  left: 14px;
+  left: 16px;
 }
+
+/* ---------- buttons: raised sign plates ---------- */
 
 .card-buttons {
   display: flex;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 14px;
 }
 
-.btn {
+#ui .btn {
   flex: 1;
-  height: 46px;
-  border-radius: 13px;
-  font-weight: 700 !important;
-  font-size: 15px !important;
-  background: rgba(37, 48, 70, 0.08) !important;
+  height: 48px;
+  border-radius: 7px;
+  font: 700 20px/1 var(--sign);
+  background: var(--panel);
+  border: var(--edge);
+  box-shadow: var(--lift);
+  transition: transform 0.06s, box-shadow 0.06s;
 }
 
-.btn.primary {
-  background: var(--accent) !important;
-  color: #fff !important;
+#ui .btn:active,
+#ui .buy:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow: 0 0 0 var(--ink);
 }
 
-.btn.danger {
-  background: var(--danger) !important;
-  color: #fff !important;
+#ui .btn.primary {
+  background: var(--red);
+  color: #fff;
+}
+
+#ui .btn.danger {
+  background: var(--ink);
+  color: #fff;
 }
 
 /* ---------- modal ---------- */
@@ -504,12 +664,11 @@ body.card-open .hint {
 .modal {
   position: absolute;
   inset: 0;
-  background: rgba(30, 38, 60, 0.35);
+  background: rgba(29, 26, 34, 0.45);
   display: grid;
   place-items: center;
   pointer-events: auto;
   padding: 16px;
-  backdrop-filter: blur(2px);
 }
 
 .modal.hidden {
@@ -518,228 +677,260 @@ body.card-open .hint {
 
 .modal-box {
   width: min(92vw, 400px);
-  max-height: 86vh;
+  max-height: 88vh;
   overflow-y: auto;
-  background: var(--paper);
-  border-radius: 22px;
-  padding: 22px 20px 18px;
-  box-shadow: var(--shadow);
-}
-
-.modal-box h1 {
-  margin: 0 0 4px;
-  font-size: 26px;
-}
-
-.modal-box h2 {
-  margin: 0 0 4px;
-  font-size: 21px;
-}
-
-.modal-box p {
-  font-size: 15px;
-  line-height: 1.45;
-  margin: 8px 0;
-}
-
-.modal-box ol {
-  padding-left: 20px;
-  font-size: 15px;
-  line-height: 1.5;
-  margin: 8px 0;
-}
-
-.modal-box .tip {
-  background: #eef3fb;
+  background: var(--panel);
+  border: var(--edge);
   border-radius: 12px;
-  padding: 10px 12px;
-  font-size: 14px;
-  margin-top: 10px;
-}
-
-.menu-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.modal-box .btn {
-  pointer-events: auto;
-}
-
-/* ---------- money, upgrades, resort panel ---------- */
-
-.money svg {
-  color: #e0a42c;
-}
-
-#ui .money {
-  background: var(--paper);
-  padding: 7px 12px;
-}
-
-.money b.neg {
-  color: var(--danger);
-}
-
-.money .stars {
-  color: #c98a12 !important;
-  font-weight: 700;
-}
-
-.card-actions:empty {
-  display: none;
-}
-
-.card-actions {
-  border-top: 1px solid var(--line);
-  margin-top: 10px;
-  padding-top: 8px;
-}
-
-.section-title {
-  font-size: 12px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-  margin: 10px 0 6px;
-}
-
-.card-actions .section-title:first-child {
-  margin-top: 2px;
-}
-
-.upgrade {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 0;
-}
-
-.upgrade + .upgrade {
-  border-top: 1px dashed var(--line);
-}
-
-.upgrade .what {
-  flex: 1;
-  min-width: 0;
-}
-
-.upgrade .what b {
-  display: block;
-  font-size: 14px;
-}
-
-.upgrade .what small {
-  display: block;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.3;
-}
-
-.upgrade .what small.lock {
-  color: #9a5b2e;
-}
-
-#ui .buy {
-  flex: none;
-  min-width: 82px;
-  height: 38px;
-  padding: 0 12px;
-  border-radius: 11px;
-  font-weight: 700;
-  font-size: 14px;
-  background: var(--accent);
-  color: #fff;
-}
-
-#ui .buy.confirm {
-  background: var(--green);
-}
-
-#ui .buy:disabled {
-  background: rgba(37, 48, 70, 0.08);
-  color: var(--muted);
-  cursor: default;
-}
-
-#ui .buy.done {
-  background: none;
-  color: var(--green);
-}
-
-.segmented {
-  display: flex;
-  background: rgba(37, 48, 70, 0.07);
-  border-radius: 12px;
-  padding: 3px;
-  gap: 3px;
-}
-
-#ui .segmented button {
-  flex: 1;
-  padding: 6px 4px;
-  border-radius: 9px;
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1.15;
-  color: var(--muted);
-}
-
-#ui .segmented button small {
-  display: block;
-  font-weight: 500;
-  font-size: 11px;
-}
-
-#ui .segmented button.on {
-  background: #fff;
-  color: var(--ink);
-  box-shadow: 0 1px 4px rgba(30, 40, 70, 0.15);
-}
-
-#ui .segmented button:disabled {
-  opacity: 0.45;
-}
-
-.status {
-  background: #fff4d6;
-  color: #7a5a12;
-  padding: 7px 10px;
-  border-radius: 10px;
-  font-size: 13px;
-  margin-top: 8px;
-}
-
-.good-note {
-  background: #e6f5ea;
-  color: #23683a;
-  padding: 7px 10px;
-  border-radius: 10px;
-  font-size: 13px;
-  margin-top: 8px;
+  box-shadow: 0 5px 0 var(--ink);
+  padding: 20px 18px 18px;
 }
 
 .modal-box.wide {
   width: min(94vw, 480px);
 }
 
+.modal-box h1 {
+  margin: 0;
+  font: 700 46px/0.95 var(--sign);
+}
+
+.modal-box p {
+  font-size: 16px;
+  line-height: 1.45;
+  margin: 8px 0;
+}
+
+.modal-box ol {
+  padding: 0;
+  margin: 12px 0 4px;
+  list-style: none;
+  counter-reset: step;
+}
+
+.modal-box ol li {
+  counter-increment: step;
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 10px;
+  font-size: 15px;
+  line-height: 1.4;
+  padding: 7px 0;
+  border-top: 1px solid var(--rule);
+}
+
+.modal-box ol li::before {
+  content: counter(step);
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  background: var(--ink);
+  color: #fff;
+  border-radius: 4px;
+  font: 700 17px/1 var(--sign);
+}
+
+.modal-box .tip {
+  border-left: 3px solid var(--ink);
+  padding: 4px 0 4px 12px;
+  font-size: 15px;
+  margin-top: 12px;
+}
+
+.modal-box .btn {
+  pointer-events: auto;
+}
+
+/* The welcome poster: a painted trail map that bleeds to the panel's edges. */
+.poster {
+  margin: -20px -18px 14px;
+  border-bottom: var(--edge);
+  border-radius: 10px 10px 0 0;
+  overflow: hidden;
+  line-height: 0;
+}
+
+.poster svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 14px;
+}
+
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ---------- upgrades & resort office ---------- */
+
+.card-actions:empty {
+  display: none;
+}
+
+.card-actions {
+  border-top: var(--edge);
+  margin-top: 12px;
+  padding-top: 4px;
+}
+
+.section-title {
+  font: 700 20px/1.1 var(--sign);
+  color: var(--ink);
+  margin: 16px 0 6px;
+}
+
+.card-actions .section-title:first-child {
+  margin-top: 8px;
+}
+
+.upgrade {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.upgrade + .upgrade {
+  border-top: 1px solid var(--rule);
+}
+
+.upgrade .what {
+  flex: 1;
+}
+
+.upgrade .what b {
+  display: block;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.upgrade .what small {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.upgrade .what small.lock {
+  color: var(--ink-2);
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  margin-top: 2px;
+}
+
+.lock svg {
+  width: 13px;
+  height: 13px;
+}
+
+#ui .buy {
+  flex: none;
+  min-width: 86px;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font: 700 20px/1 var(--sign);
+  background: var(--red);
+  color: #fff;
+  border: var(--edge);
+  box-shadow: var(--lift);
+}
+
+#ui .buy.confirm {
+  background: var(--ink);
+}
+
+#ui .buy:disabled {
+  background: var(--panel-2);
+  color: var(--muted);
+  border-color: var(--rule);
+  box-shadow: none;
+  cursor: default;
+}
+
+#ui .buy.done {
+  background: none;
+  border: none;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.segmented {
+  display: flex;
+  border: var(--edge);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+#ui .segmented button {
+  flex: 1;
+  min-height: 50px;
+  padding: 6px 4px;
+  font: 700 18px/1.05 var(--sign);
+  color: var(--ink);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+#ui .segmented button + button {
+  border-left: 2px solid var(--ink);
+}
+
+#ui .segmented button small {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font: 500 13px/1.2 var(--text);
+  color: var(--muted);
+}
+
+#ui .segmented button.on {
+  background: var(--ink);
+  color: #fff;
+}
+
+#ui .segmented button.on small {
+  color: #d4d1dc;
+}
+
+#ui .segmented button:disabled {
+  color: var(--muted);
+  background: var(--panel-2);
+}
+
 .tabs {
   display: flex;
-  gap: 4px;
-  margin: 10px 0 8px;
+  margin: 12px 0 10px;
+  border: var(--edge);
+  border-radius: 8px;
+  overflow: hidden;
 }
 
 #ui .tabs button {
   flex: 1;
-  height: 36px;
-  border-radius: 10px;
-  font-weight: 700;
-  font-size: 14px;
-  background: rgba(37, 48, 70, 0.06);
-  color: var(--muted);
+  height: 44px;
+  font: 700 19px/1 var(--sign);
+  background: var(--panel);
+}
+
+#ui .tabs button + button {
+  border-left: 2px solid var(--ink);
 }
 
 #ui .tabs button.on {
@@ -747,24 +938,48 @@ body.card-open .hint {
   color: #fff;
 }
 
+.cash-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: var(--edge);
+  padding-bottom: 8px;
+  margin-bottom: 6px;
+}
+
+.cash-line > span {
+  color: var(--muted);
+}
+
+.cash-line b {
+  font: 700 42px/1 var(--sign);
+}
+
 .stepper {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 #ui .stepper button {
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  background: rgba(37, 48, 70, 0.08);
-  font-size: 22px;
-  font-weight: 700;
+  width: 44px;
+  height: 44px;
+  border-radius: 7px;
+  border: var(--edge);
+  background: var(--panel);
+  box-shadow: var(--lift);
+  font: 700 26px/1 var(--sign);
+}
+
+#ui .stepper button:active {
+  transform: translateY(3px);
+  box-shadow: none;
 }
 
 .stepper b {
-  font-size: 22px;
-  min-width: 64px;
+  font: 700 34px/1 var(--sign);
+  min-width: 72px;
   text-align: center;
 }
 
@@ -773,72 +988,92 @@ body.card-open .hint {
 }
 
 .ledger .row b.neg {
-  color: var(--danger);
+  color: var(--red-dark);
 }
 
 .ledger .row.total {
-  border-top: 1px solid var(--line);
+  border-top: var(--edge);
   margin-top: 4px;
-  padding-top: 6px;
-  font-weight: 700;
+  padding-top: 8px;
+}
+
+.ledger .row.total b {
+  font: 700 23px/1 var(--sign);
 }
 
 .big-stars {
-  font-size: 22px;
-  letter-spacing: 2px;
-  color: #e0a42c;
+  display: inline-flex;
+  gap: 2px;
+  vertical-align: -2px;
+  color: var(--red);
 }
 
-.row b span.big-stars {
-  color: #e0a42c;
+.big-stars svg {
+  width: 17px;
+  height: 17px;
 }
 
-.big-stars .off,
-.row b span.big-stars .off {
-  color: rgba(37, 48, 70, 0.15);
+.big-stars .off {
+  color: var(--rule);
+}
+
+/* Milestones: punched like a season pass. */
+.punches {
+  display: flex;
+  gap: 6px;
+  margin: 2px 0 8px;
+}
+
+.punches i {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid var(--ink);
+}
+
+.punches i.on {
+  background: var(--red);
+  border-color: var(--red);
 }
 
 .goal {
   display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  padding: 6px 0;
-  font-size: 14px;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 0;
+  font-size: 15px;
+  border-top: 1px solid var(--rule);
 }
 
 .goal i {
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  border: 2px solid rgba(37, 48, 70, 0.2);
+  border: 2px dashed #b9bdc6;
   display: grid;
   place-items: center;
-  font-style: normal;
-  font-size: 12px;
-  color: #fff;
 }
 
 .goal.done i {
-  background: var(--green);
-  border-color: var(--green);
+  border: 2px solid var(--red);
+  background: var(--red);
+  color: #fff;
+  transform: rotate(-12deg);
+}
+
+.goal i svg {
+  width: 18px;
+  height: 18px;
 }
 
 .goal small {
   display: block;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 
-@media (max-width: 440px) {
-  .pill em {
-    display: none;
-  }
-  .pill {
-    font-size: 13px;
-    padding: 6px 10px;
-  }
-}
+/* ---------- small screens ---------- */
 
 @media (max-width: 560px) {
   .people span {
@@ -846,11 +1081,14 @@ body.card-open .hint {
   }
 }
 
-@media (max-width: 380px) {
-  .tool {
-    width: 64px;
-  }
-  .pill span {
+@media (max-width: 440px) {
+  .pill em {
     display: none;
+  }
+}
+
+@media (max-width: 380px) {
+  #ui .tool {
+    width: 62px;
   }
 }

@@ -18,7 +18,7 @@ const SNAP_TRAIL = 3.2;
 export const LIFT_TYPES = {
   double: {
     gauge: 1.8, // distance between the up and down cables
-    color: '#c4473a',
+    color: '#e03c31',
     name: 'Double chair',
     seats: 2,
     speed: 2.6, // world units per second

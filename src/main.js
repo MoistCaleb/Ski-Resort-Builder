@@ -35,7 +35,14 @@ import { SkiersView } from './render/skiersView.js';
 import { Overlays } from './render/overlays.js';
 import { Snowfall, buildBase, setLodgeTier } from './render/baseView.js';
 import { Gestures } from './input/gestures.js';
-import { Hud, esc } from './ui/hud.js';
+import { Hud, ICONS, esc } from './ui/hud.js';
+import '@fontsource/barlow/latin-400.css';
+import '@fontsource/barlow/latin-500.css';
+import '@fontsource/barlow/latin-600.css';
+import '@fontsource/barlow/latin-700.css';
+import '@fontsource/barlow/latin-400-italic.css';
+import '@fontsource/barlow-condensed/latin-600.css';
+import '@fontsource/barlow-condensed/latin-700.css';
 
 const PREFERENCE_TEXT = {
   groomers: 'Loves smooth groomers',
@@ -52,7 +59,7 @@ function sym(difficulty) {
 }
 
 function moodColor(v) {
-  return v > 66 ? '#3aa356' : v > 40 ? '#f0a530' : '#d64545';
+  return v > 66 ? '#2e8b4e' : v > 40 ? '#e9b93a' : '#e03c31';
 }
 
 function moodWord(v) {
@@ -600,7 +607,7 @@ class Game {
         const lock = groomingLock(w, i);
         const cost = g.cost(trail.length);
         html += `<button data-act="groom" data-level="${i}" class="${trail.grooming === i ? 'on' : ''}" ${lock ? 'disabled' : ''} title="${esc(lock || '')}">
-          ${lock ? '🔒 ' : ''}${esc(g.name)}<small>${cost ? `${money(cost)}/day` : 'Free'}</small></button>`;
+          ${esc(g.name)}<small>${lock ? ICONS.lock : ''}${cost ? `${money(cost)}/day` : 'Free'}</small></button>`;
       });
       html += '</div>';
       const lock = groomingLock(w, 2);
@@ -613,13 +620,13 @@ class Game {
       for (const o of options) {
         const short = !o.locked && w.cash < o.cost;
         const note = o.locked
-          ? `<small class="lock">🔒 ${esc(o.locked)}</small>`
+          ? `<small class="lock">${ICONS.lock}${esc(o.locked)}</small>`
           : `<small>${esc(o.detail)}${o.upkeep > 0 ? ` +${money(o.upkeep)}/day upkeep.` : ''} Closes it for the rest of today.</small>`;
         html += `<div class="upgrade"><div class="what"><b>${esc(o.label)}</b>${note}</div>
           <button class="buy" data-act="buy" data-opt="${esc(o.id)}" ${o.locked || short ? 'disabled' : ''}>${money(o.cost)}</button></div>`;
       }
     } else if (sel.kind === 'lift' || sel.kind === 'lodge') {
-      html += `<div class="good-note">Fully upgraded.</div>`;
+      html += `<div class="good-note">${ICONS.check}<span>Fully upgraded.</span></div>`;
     }
     return html;
   }
@@ -690,16 +697,16 @@ class Game {
     const progress = Math.max(0, Math.min(1, (s.skill - lo) / (hi - lo)));
     const next = lvl < SKILL_LEVELS.length - 1 ? `to ${SKILL_LEVELS[lvl + 1].name}` : 'maxed out';
     const visit = s.visits === 1 ? 'First visit' : `Visit #${s.visits}`;
-    const improved = s.improved > 0.005 ? ` <span style="color:#3aa356">▲ ${Math.round(s.improved * 100)}</span>` : '';
+    const improved = s.improved > 0.005 ? ` <span class="up">+${Math.round(s.improved * 100)}</span>` : '';
     const kmh = skier.state === 'skiing' ? Math.round(skier.speed * 12) : 0;
     const meter = (label, value, color) =>
       `<div class="meter"><span>${esc(label)}</span><div class="bar"><i style="width:${Math.max(0, Math.min(100, value))}%;background:${color}"></i></div></div>`;
     return `<h2><i class="swatch" style="background:${skier.guest.jacket}"></i>${esc(s.name)}<span class="badge">${esc(s.level)}${improved}</span></h2>
       <div class="sub">${esc(visit)} · ${esc(PREFERENCE_TEXT[s.preference] || '')}</div>
       <div class="meters">
-        ${meter(next.replace(/^to /, 'Next: '), progress * 100, '#5a7bb5')}
+        ${meter(next.replace(/^to /, 'Next: '), progress * 100, '#2c6bd6')}
         ${meter(`Mood: ${moodWord(s.mood)}`, s.mood, moodColor(s.mood))}
-        ${meter('Energy', s.energy, '#f0a530')}
+        ${meter('Energy', s.energy, '#4d4a57')}
       </div>
       <div class="doing">${esc(describeSkier(this.world, skier))}</div>
       <div class="sub">${s.runs} runs today · ${s.falls} falls${kmh ? ` · ${kmh} km/h` : ''}</div>
@@ -799,16 +806,21 @@ class Game {
   showWelcome() {
     this.world.speed = 0;
     this.hud.showModal(
-      `<h1>Ski Resort Builder</h1>
+      `<div class="poster">${posterSvg()}</div>
+       <h1>Ski Resort Builder</h1>
        <p>A fresh mountain, an empty valley, and skiers on the way.</p>
        <ol>
-         <li><b>Lift:</b> tap the valley, then tap up the mountain.</li>
-         <li><b>Trail:</b> drag from the lift top back down to the valley.</li>
-         <li>Watch skiers pick runs that suit their skill, and get better each visit.</li>
-         <li>Every guest buys a ticket. Tap your <b>cash</b> at the top to set prices, research new tech and see your goals.</li>
-         <li>Tap a lift, trail or the lodge to <b>upgrade</b> it.</li>
+         <li><span><b>Lift:</b> tap the valley, then tap up the mountain.</span></li>
+         <li><span><b>Trail:</b> drag from the lift top back down to the valley. The slope sets its color.</span></li>
+         <li><span>Every guest buys a ticket. Tap the red <b>lift ticket</b> up top for prices, research and goals.</span></li>
+         <li><span>Tap a lift, trail or the lodge to <b>upgrade</b> it.</span></li>
        </ol>
-       <div class="tip">Difficulty is worked out from the slope: <b>green</b> &lt; 14°, <b>blue</b> &lt; 23°, <b>black</b> &lt; 31°, then <b>double black</b>. Traverse across the slope to make a trail easier.</div>`,
+       <div class="legend">
+         <span><i class="sym green"></i>Under 14°</span>
+         <span><i class="sym blue"></i>Under 23°</span>
+         <span><i class="sym black"></i>Under 31°</span>
+         <span><i class="sym double"></i>Steeper</span>
+       </div>`,
       [{ label: 'Start building', kind: 'primary', onClick: () => { this.hud.hideModal(); this.world.speed = 1; } }],
     );
   }
@@ -846,8 +858,8 @@ class Game {
       v ? `<div class="row"><span>${esc(label)}</span><b class="${sign > 0 ? 'pos' : 'neg'}">${sign > 0 ? '+' : '−'}${money(v)}</b></div>` : '';
     const repDelta = f.reputation - f.reputationBefore;
     const notes = [];
-    if (f.finishedResearch) notes.push(`<div class="good-note">Research done: <b>${esc(f.finishedResearch.name)}</b>. Unlocked: ${esc(f.finishedResearch.unlocks)}.</div>`);
-    for (const m of f.milestones) notes.push(`<div class="good-note">Milestone: <b>${esc(m.name)}</b>${m.unlocks ? `. Unlocked: ${esc(m.unlocks)}` : ''}</div>`);
+    if (f.finishedResearch) notes.push(`<div class="good-note">${ICONS.check}<span>Research done: <b>${esc(f.finishedResearch.name)}</b>. Unlocked: ${esc(f.finishedResearch.unlocks)}.</span></div>`);
+    for (const m of f.milestones) notes.push(`<div class="good-note">${ICONS.flag}<span>Goal reached: <b>${esc(m.name)}</b>${m.unlocks ? `. Unlocked: ${esc(m.unlocks)}` : ''}</span></div>`);
     if (f.loanEvent) {
       const l = f.loanEvent;
       notes.push(`<div class="warn"><b>You ran out of money!</b> The bank gave you a one-time rescue loan of ${money(l.amount)}. You’ll repay ${money(l.owed)} at ${money(l.perDay)} a day for ${l.days} days. If you go broke again, the resort closes.</div>`);
@@ -868,8 +880,8 @@ class Game {
        </div>
        <div class="row"><span>Injuries</span><b>${s.injuries}</b></div>
        <div class="row"><span>Longest wait</span><b>${Math.round(s.longestWait)} min</b></div>
-       <div class="row"><span>Reputation</span><b>${starsHtml(f.reputation)} ${repDelta >= 0.05 ? '▲' : repDelta <= -0.05 ? '▼' : ''}</b></div>
-       <div class="section-title">Money</div>
+       <div class="row"><span>Reputation${repDelta >= 0.05 ? ', rising' : repDelta <= -0.05 ? ', falling' : ''}</span><b>${starsHtml(f.reputation)}</b></div>
+       <div class="section-title">The books</div>
        <div class="ledger">
          ${line('Lift tickets', L.tickets, 1)}
          ${line('Lunch sales', L.food, 1)}
@@ -929,7 +941,7 @@ class Game {
       const c = dailyCosts(w);
       const lifts = [...w.lifts.values()].reduce((sum, l) => sum + LIFT_ECON[l.type].upkeep, 0);
       body = `
-        <div class="row"><span>Cash</span><b style="font-size:20px">${money(w.cash)}</b></div>
+        <div class="cash-line"><span>Cash</span><b>${money(w.cash)}</b></div>
         <div class="row"><span>Reputation</span><b>${starsHtml(w.reputation)}</b></div>
         <div class="sub">Reputation follows how happy guests are when they leave. Better reputation brings more guests, and they’ll pay more.</div>
         <div class="section-title">Lift ticket</div>
@@ -961,21 +973,22 @@ class Game {
       for (const r of researchList(w)) {
         let right;
         let note = `${esc(r.unlocks)} · ${r.days} day${r.days === 1 ? '' : 's'}`;
-        if (r.status === 'done') right = '<button class="buy done" disabled>✓ Done</button>';
+        if (r.status === 'done') right = `<button class="buy done" disabled>${ICONS.check}Done</button>`;
         else if (r.status === 'active') right = `<button class="buy" disabled>${r.daysLeft} day${r.daysLeft === 1 ? '' : 's'} left</button>`;
         else {
           const short = !r.locked && w.cash < r.cost;
-          if (r.locked) note += `<small class="lock">🔒 ${esc(r.locked)}</small>`;
+          if (r.locked) note += `<small class="lock">${ICONS.lock}${esc(r.locked)}</small>`;
           right = `<button class="buy" data-act="research" data-id="${r.id}" ${r.locked || short ? 'disabled' : ''}>${money(r.cost)}</button>`;
         }
         body += `<div class="upgrade"><div class="what"><b>${esc(r.name)}</b><small>${note}</small></div>${right}</div>`;
       }
     } else {
       const done = MILESTONES.filter((m) => w.milestones.has(m.id)).length;
-      body = `<div class="sub">${done} of ${MILESTONES.length} reached. Some milestones unlock new things.</div>`;
+      body = `<div class="punches">${MILESTONES.map((m) => `<i class="${w.milestones.has(m.id) ? 'on' : ''}"></i>`).join('')}</div>
+        <div class="sub">${done} of ${MILESTONES.length} punched. Some goals unlock new things.</div>`;
       for (const m of MILESTONES) {
         const ok = w.milestones.has(m.id);
-        body += `<div class="goal ${ok ? 'done' : ''}"><i>${ok ? '✓' : ''}</i><div>${esc(m.name)}${m.unlocks ? `<small>Unlocks: ${esc(m.unlocks)}</small>` : ''}</div></div>`;
+        body += `<div class="goal ${ok ? 'done' : ''}"><i>${ok ? ICONS.flag : ''}</i><div>${esc(m.name)}${m.unlocks ? `<small>Unlocks: ${esc(m.unlocks)}</small>` : ''}</div></div>`;
       }
     }
     return `<h2>Your resort</h2><div class="tabs">${tabs}</div>${body}`;
@@ -1046,15 +1059,56 @@ Game.prototype.pumpEvents = function pumpEvents(dt) {
   this.toastTimer -= dt;
   if (this.toastTimer <= 0 && this.toastQueue.length && !this.hud.modalOpen) {
     const e = this.toastQueue.shift();
-    this.hud.toast(e.kind === 'milestone' ? `🏆 ${e.text}` : e.text, 'good', 3000);
+    this.hud.toast(e.text, e.kind === 'milestone' ? 'milestone' : 'good', 3000);
     this.toastTimer = 3.2;
   }
 };
 
+/** The welcome poster: a painted trail map, lit from the upper left. */
+function posterSvg() {
+  const trees = [];
+  for (let i = 0; i < 46; i++) {
+    const x = ((i * 37.3) % 410) - 5;
+    const y = 200 + ((i * 13) % 23);
+    if (x > 168 && x < 236 && y < 214) continue; // keep the base area open
+    trees.push({ x, y, h: 12 + ((i * 7) % 7), c: i % 3 ? '#24584a' : '#2f6e57' });
+  }
+  trees.sort((a, b) => a.y - b.y); // back to front
+  const pines = trees.map(
+    ({ x, y, h, c }) =>
+      `<path d="M${x} ${y - h}L${x - h * 0.42} ${y}H${x + h * 0.42}Z" fill="${c}"/><path d="M${x} ${y - h}L${x - 2.6} ${y - h + 6}H${x + 2.6}Z" fill="#f4f7fb"/>`,
+  );
+  const towers = [0.15, 0.35, 0.55, 0.75].map((t) => {
+    const x = 196 + 8 * t;
+    const y = 212 - 152 * t;
+    return `<path d="M${x} ${y}v7" stroke="#1d1a22" stroke-width="2"/>`;
+  });
+  return `<svg viewBox="0 0 400 228" role="img" aria-label="A snowy mountain with green, blue and black trails and a red chairlift">
+    <defs><linearGradient id="psky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5e9fe2"/><stop offset="1" stop-color="#cfe5f7"/></linearGradient></defs>
+    <rect width="400" height="228" fill="url(#psky)"/>
+    <circle cx="332" cy="46" r="20" fill="#fff6dc"/>
+    <path d="M0 160L52 108L92 132L140 88L176 116L250 84L300 120L346 92L400 128V228H0Z" fill="#b6cbe7"/>
+    <path d="M140 88L176 116L160 130ZM250 84L300 120L270 132ZM346 92L400 128V150Z" fill="#9db6da"/>
+    <path d="M14 228L118 120L148 136L210 40L262 108L292 96L400 204V228Z" fill="#f6f9fd"/>
+    <path d="M210 40L262 108L292 96L400 204V228H246C236 170 226 104 210 40Z" fill="#c2cde7"/>
+    <path d="M118 120L148 136L130 176C126 152 124 136 118 120Z" fill="#dbe3f2"/>
+    <path d="M210 40L196 70L205 64L214 76Z" fill="#fff"/>
+    <path d="M211 46C214 90 222 132 230 206" fill="none" stroke="#1d1a22" stroke-width="3.6" stroke-linecap="round"/>
+    <path d="M206 52C182 86 206 116 178 146S146 186 166 208" fill="none" stroke="#2c6bd6" stroke-width="3.6" stroke-linecap="round"/>
+    <path d="M146 138C118 158 170 172 128 192S96 214 120 222" fill="none" stroke="#2e8b4e" stroke-width="3.6" stroke-linecap="round"/>
+    <path d="M196 212L204 60" stroke="#e03c31" stroke-width="2.4"/>
+    ${towers.join('')}
+    <path d="M0 214C80 204 140 210 200 214S330 206 400 212V228H0Z" fill="#fbfdff"/>
+    ${pines.join('')}
+    <path d="M182 216h22v-9h-22z" fill="#8a5a3c"/><path d="M179 208L193 199L207 208Z" fill="#e03c31"/><path d="M186 205L193 200.5L200 205Z" fill="#fff"/>
+    <path d="M190 216v-5h4v5z" fill="#3b2a20"/>
+  </svg>`;
+}
+
 function starsHtml(v) {
   const full = Math.round(v);
   let out = '';
-  for (let k = 1; k <= 5; k++) out += k <= full ? '★' : '<span class="off">★</span>';
+  for (let k = 1; k <= 5; k++) out += k <= full ? ICONS.star : `<span class="off">${ICONS.star}</span>`;
   return `<span class="big-stars">${out}</span> ${v.toFixed(1)}`;
 }
 

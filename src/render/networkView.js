@@ -344,11 +344,11 @@ export class NetworkView {
     }
     if (!sel) return;
     const terrain = this.world.terrain;
-    const mat = new THREE.MeshBasicMaterial({ color: '#ffd23f', transparent: true, opacity: 0.9, depthTest: false });
+    const mat = new THREE.MeshBasicMaterial({ color: '#e03c31', transparent: true, opacity: 0.95, depthTest: false });
     if (sel.kind === 'trail') {
       const trail = this.world.trails.get(sel.id);
       if (!trail) return;
-      const c = new THREE.Color('#ffd23f');
+      const c = new THREE.Color('#e03c31');
       for (const off of [-1, 1]) {
         const edge = trail.path.map((p, i) => {
           const a = trail.path[Math.max(0, i - 1)];
@@ -378,7 +378,7 @@ export class NetworkView {
       }
       const line = new THREE.Line(
         new THREE.BufferGeometry().setFromPoints(pts),
-        new THREE.LineBasicMaterial({ color: '#ffd23f', depthTest: false }),
+        new THREE.LineBasicMaterial({ color: '#e03c31', depthTest: false }),
       );
       line.renderOrder = 5;
       this.highlight.add(line);

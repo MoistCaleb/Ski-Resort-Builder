@@ -1,6 +1,11 @@
 // On-screen UI: top bar, tool bar, hints, info cards, toasts and the day summary.
 
-const ICONS = {
+export const ICONS = {
+  star: '<svg viewBox="0 0 24 24"><path d="M12 2.8l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.2l-5.7 3.1 1.2-6.4-4.7-4.4 6.4-.8z" fill="currentColor"/></svg>',
+  lock: '<svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2" fill="currentColor"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" fill="none" stroke="currentColor" stroke-width="2.4"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  flag: '<svg viewBox="0 0 24 24"><path d="M7 21V3.5M7 4.5h11l-3.2 4.2L18 13H7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/></svg>',
+  close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>',
   explore:
     '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm3.5 5.5-2 5-5 2 2-5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
   lift:
@@ -93,6 +98,7 @@ export class Hud {
     this.hint.classList.toggle('hidden', !text);
   }
 
+  /** kind: info, good, error or milestone. */
   toast(text, kind = 'info', ms = 2600) {
     // Sit just under the top bar, however many rows it wrapped into.
     const bar = this.root.querySelector('.topbar');
@@ -111,7 +117,7 @@ export class Hud {
     this.people.innerHTML = `${ICONS.people}<b>${world.skiers.size}</b><span>on the mountain</span>`;
     const cash = Math.round(world.cash);
     const money = `${cash < 0 ? '-' : ''}$${Math.abs(cash).toLocaleString('en-US')}`;
-    const html = `${ICONS.coin}<b class="${cash < 0 ? 'neg' : ''}">${money}</b><span class="stars">★ ${world.reputation.toFixed(1)}</span>`;
+    const html = `<b class="${cash < 0 ? 'neg' : ''}">${money}</b><span class="stars">${ICONS.star}${world.reputation.toFixed(1)}</span>`;
     if (this.moneyBtn.innerHTML !== html) this.moneyBtn.innerHTML = html;
     this.speedButtons.forEach((b, s) => b.classList.toggle('active', world.speed === s));
   }
@@ -123,7 +129,7 @@ export class Hud {
   showCard(body, buttons = [], { closable = true, actions = '' } = {}) {
     this.card.innerHTML = '';
     if (closable) {
-      const close = el('button', 'card-close', '×');
+      const close = el('button', 'card-close', ICONS.close);
       close.setAttribute('aria-label', 'Close');
       close.addEventListener('click', () => this.h.closeCard());
       this.card.append(close);

@@ -4,9 +4,9 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const SNOW = new THREE.Color('#f2f5fa');
-const SNOW_SHADE = new THREE.Color('#d2dcea');
-const ROCK = new THREE.Color('#77707a');
-const ROCK_DARK = new THREE.Color('#5a5360');
+const SNOW_SHADE = new THREE.Color('#c9d3ea');
+const ROCK = new THREE.Color('#736c80');
+const ROCK_DARK = new THREE.Color('#544d60');
 const VALLEY = new THREE.Color('#f3f2ef');
 
 export function buildTerrainMesh(terrain) {
@@ -87,8 +87,8 @@ function buildSkirt(terrain) {
   const bottom = -7;
   const positions = [];
   const colors = [];
-  const top = new THREE.Color('#a48a78');
-  const low = new THREE.Color('#7d6a62');
+  const top = new THREE.Color('#5f5869');
+  const low = new THREE.Color('#38333f');
   const snowLip = new THREE.Color('#eef2f8');
   const edges = [
     (k) => [k * c, terrain._rawHeight(k, res), res * c], // near-left edge (z = max)
@@ -140,8 +140,8 @@ export class TreesView {
     const cap = new THREE.ConeGeometry(0.38, 0.6, 6).translate(0, 2.75, 0);
     const trunk = new THREE.CylinderGeometry(0.14, 0.18, 0.7, 5).translate(0, 0.35, 0);
     const geo = mergeGeometries([
-      colored(lower, '#2f6b55'),
-      colored(upper, '#3b7d62'),
+      colored(lower, '#24584a'),
+      colored(upper, '#2f6e57'),
       colored(cap, '#eef3f8'),
       colored(trunk, '#6b4a36'),
     ]);

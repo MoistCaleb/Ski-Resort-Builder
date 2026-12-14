@@ -33,7 +33,7 @@ export class Overlays {
     this.handle = this._ring(end.x, end.z, '#ffffff', 2.6);
     const dot = new THREE.Mesh(
       new THREE.CircleGeometry(0.9, 20).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: '#e0703a', depthTest: false }),
+      new THREE.MeshBasicMaterial({ color: '#e03c31', depthTest: false }),
     );
     dot.position.copy(this.handle.position);
     dot.renderOrder = 23;
@@ -60,7 +60,7 @@ export class Overlays {
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     const mesh = new THREE.Mesh(
       geo,
-      new THREE.MeshBasicMaterial({ color: '#f2b84b', transparent: true, opacity: 0.22, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: '#e9b93a', transparent: true, opacity: 0.24, depthWrite: false }),
     );
     mesh.renderOrder = 2;
     return mesh;

@@ -4,7 +4,7 @@ A cozy, low-poly isometric ski resort tycoon for mobile. See [DESIGN.md](DESIGN.
 
 ## Prototype
 
-What's in it so far (build steps 1 to 4 of the design):
+What's in it so far (build steps 1 to 5 of the design):
 
 - **Title screen and new-resort setup:** name your resort, pick one of six map types (classic peak, big mountain, gentle hills, long ridge, twin peaks, steep alpine) with a live preview, choose a map number, and set the rules: tycoon or free play (no money), starting cash, what happens when you go broke, upgrades earned or all unlocked, guest numbers, skier skill mix, injuries and day length
 - **Seasons:** each year is a 20-day ski winter (early December to April) and a 7-month summer.
@@ -26,8 +26,20 @@ What's in it so far (build steps 1 to 4 of the design):
 - **Starts paused:** a new or loaded resort waits for you to press play (or "Start the clock" in the hint), so you can set prices and buy upgrades first. Closing the menu or the resort panel goes back to whatever speed you had, paused included. Summer also starts paused after the season report; turn that off with the "When summer starts" rule or from the in-game menu.
 - **Add another stop:** select a lift and choose "Add another stop", then tap the dashed line above its top or below its bottom. The old end becomes a mid-station where skiers get on and off, and trails can start or end there. It costs more per metre than a new lift (35% more, plus a flat $3,000), adds 30% to the lift's upkeep, and closes the lift for the rest of the day in winter. Up to two mid-stations per lift.
 - **Save and load:** every resort autosaves at the end of each day (and when you leave for the main menu or the app goes to the background); save any time from the menu. The title screen has Continue and a Load game list with delete. Saves live in the browser's localStorage, and when the game runs as a claude.ai artifact also in the player's private artifact storage, so they follow you between devices
-- **Room for a town:** the map is 208 units across. The mountain keeps its size; the base area is a band at its foot, and the open valley beyond (with the access road) is kept free for the town in step 5
-- **Rename anything:** the resort, every lift, trail, the lodge and any skier (the pencil on each card)
+- **Staff:** lift operators, groomers, snowmakers, ski instructors and service staff, hired and let go from the lift ticket panel's **Staff** tab. Wages are paid on ski days only (staff are seasonal).
+  - Every lift needs an operator, plus one per mid-station; a lift without one stays closed. The lodge needs service staff once it's a day lodge (1) or grand lodge (3), and so do the town's shops.
+  - Each groomer covers about 1.6 km of grooming a night and each snowmaker runs the guns on 3 trails; short-handed nights leave some trails ungroomed or without new snow.
+  - A new resort starts with one lift operator and one groomer.
+  - **Housing rule:** your first 2 staff live locally. Hire a third and *everyone* needs a bed in town (longest-serving staff get beds first). Staff without a bed work at 70% (lifts load slowly, less grooming) and quit after 5 ski days without one; the hint bar, Staff tab and day wrap-up warn you first.
+- **The town:** tap **Town** and place buildings on the flat valley floor below the base (shaded blue), beside the road. They clear the trees on their lot and cost more in winter.
+  - Staff cabin (4 beds) and staff dorm (12 beds).
+  - Rental shop: beginners rent gear ($25) and start happier.
+  - Ski school: beginners take lessons ($60) and improve much faster; hire instructors (8 lessons a day each).
+  - Café: 20 extra lunch seats when the lodge is full.
+  - Après bar and ice rink: guests stop on the way home, spend money and leave happier. The rink also draws a few more visitors. Summer-only project.
+  - Inn (unlocked by 100 guests in a day): 16 rooms of overnight guests who pay $90 a night on top of their ski day, and fill some rooms in summer. Summer-only project.
+  - Tap a building for its guests and takings today, or rename it; remove it with Remove.
+- **Rename anything:** the resort, every lift, trail, the lodge, town buildings, staff and any skier (the pencil on each card)
 - `?seed=123&map=alps` in the URL skips the title screen and opens that mountain directly
 - **Lifts:** tap the bottom station, then the top
 - **Trails:** drag from a lift top or an existing trail down to a lift, another trail, or the valley.
@@ -54,6 +66,6 @@ npm run build    # static build in dist/
 
 ## Code layout
 
-- `src/sim/` is the simulation: terrain, lifts, trails, skiers and the clock. `save.js` turns a world into JSON and back (the terrain is regenerated from the map number). `seasons.js` is the calendar; `weather.js` is the weather, snowpack, trail surfaces and snowmaking. `economy.js` holds every tunable price and unlock; `business.js` runs the money, upgrades, research, milestones and loan. Plain logic with no rendering code, so it can be carried over to Godot later.
+- `src/sim/` is the simulation: terrain, lifts, trails, skiers and the clock. `save.js` turns a world into JSON and back (the terrain is regenerated from the map number). `seasons.js` is the calendar; `weather.js` is the weather, snowpack, trail surfaces and snowmaking; `staff.js` is hiring, housing and the daily rota; `town.js` is the town buildings and where they can go. `economy.js` holds every tunable price and unlock; `business.js` runs the money, upgrades, research, milestones and loan. Plain logic with no rendering code, so it can be carried over to Godot later.
 - `src/render/` is the Three.js view, which reads the simulation state each frame.
 - `src/input/` handles touch and mouse gestures, and `src/ui/` the on-screen interface.

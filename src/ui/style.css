@@ -1517,9 +1517,19 @@ body.card-open .hint {
   }
 }
 
-@media (max-width: 380px) {
+@media (max-width: 500px) {
   #ui .tool {
-    width: 62px;
+    width: 58px;
+  }
+}
+
+@media (max-width: 390px) {
+  .toolbar {
+    gap: 4px;
+    padding: 5px;
+  }
+  #ui .tool {
+    width: 54px;
   }
 }
 
@@ -1597,4 +1607,56 @@ body.card-open .hint {
 .surface-tag.closed {
   background: #fde3df;
   color: var(--red-dark);
+}
+
+/* Staff tab. */
+.staff-role .stepper {
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+#ui .stepper.small button {
+  width: 38px;
+  height: 38px;
+  font-size: 22px;
+}
+
+.stepper.small b {
+  font-size: 24px;
+  min-width: 30px;
+}
+
+#ui .stepper button:disabled {
+  opacity: 0.35;
+  box-shadow: none;
+}
+
+.short {
+  color: var(--red-dark);
+}
+
+.row.person span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.row.person small {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+#ui .row.person .pencil {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.row.person .pencil svg {
+  width: 16px;
+  height: 16px;
 }

@@ -6,9 +6,12 @@ import { LODGE_TIERS } from './economy.js';
 import { MAX_SKILL, skillName } from './guests.js';
 import { LIFTS_CLOSE, LIFTS_OPEN } from './clock.js';
 import { WEATHER, surfaceEffect, trackRun, trailSurface, weatherMood } from './weather.js';
+import { BUILDINGS, doorOf, openBuildings } from './town.js';
 
 const WALK_SPEED = 1.5;
 const HIKE_SPEED = 1.0;
+/** Guests hop on the town shuttle: trips to town are quicker than walking. */
+const TOWN_SPEED = 3;
 export const CROWDED = 3; // skiers per 100 square units of trail
 
 // ---------------------------------------------------------------- scoring
@@ -143,10 +146,144 @@ export function liftQueue(lift, stop) {
   return stop >= 0 && lift.stops?.[stop] ? lift.stops[stop].queue : lift.queue;
 }
 
+// ---------------------------------------------------------------- town visits
+
+/** Guests inside a building right now. */
+function guestsInside(world, b) {
+  let n = 0;
+  for (const s of world.skiers.values()) if (s.state === 'visiting' && s.visit.id === b.id && s.visit.phase === 'inside') n++;
+  return n;
+}
+
+/** Head to a town building. then: 'base' (back to the plaza) or 'home'. */
+function startVisit(world, skier, b, kind, minutes, then) {
+  const door = doorOf(b);
+  skier.state = 'visiting';
+  skier.pose = 'walk';
+  skier.visit = { id: b.id, kind, minutes, then, phase: 'walk' };
+  skier.target = { x: door.x + world.rng.range(-1, 1), z: door.z + world.rng.range(-1, 1) };
+  const line = {
+    rental: `Picking up rental skis at ${b.name}.`,
+    lesson: `Off to a lesson at ${b.name}!`,
+    lunch: `The lodge is full. Lunch at ${b.name} instead.`,
+    bar: `Après at ${b.name}!`,
+    rink: `A skate at ${b.name} before heading home.`,
+  }[kind];
+  if (line) think(skier, line);
+}
+
+/** What happens inside. */
+function finishVisit(world, skier, b, kind) {
+  const spec = BUILDINGS[b.type];
+  // Today's tally for the building's card.
+  if (b.day !== world.day) Object.assign(b, { day: world.day, guests: 0, earned: 0 });
+  b.guests += 1;
+  if (world.rules.money) b.earned += spec.spend || 0;
+  if (kind === 'rental') {
+    world.earnTown(spec.spend, 'town');
+    skier.mood += 3;
+    think(skier, 'Fresh rental gear, perfectly fitted.');
+  } else if (kind === 'lesson') {
+    world.earnTown(spec.spend, 'lessons');
+    const g = skier.guest;
+    g.skill = Math.min(MAX_SKILL, g.skill + 0.35);
+    skier.mood += 5;
+    world.stats.lessons = (world.stats.lessons || 0) + 1;
+    think(skier, 'My instructor was great. I finally get it!');
+  } else if (kind === 'lunch') {
+    skier.energy = Math.min(100, skier.energy + 35);
+    skier.mood += 4;
+    skier.hadLunch = true;
+    world.cashFood(spec.spend);
+  } else if (kind === 'bar') {
+    world.earnTown(spec.spend, 'town');
+    skier.mood += 6;
+    think(skier, 'Cocoa and stories by the fire. What a day.');
+  } else if (kind === 'rink') {
+    world.earnTown(spec.spend, 'town');
+    skier.mood += 5;
+    think(skier, 'Skating under the lights. Lovely.');
+  }
+}
+
+function updateVisit(world, skier, dt, dMin) {
+  const v = skier.visit;
+  const b = v && world.town.get(v.id);
+  if (!b) {
+    skier.state = 'base';
+    skier.pose = 'walk';
+    return;
+  }
+  if (v.phase === 'walk') {
+    if (moveToward(world, skier, skier.target.x, skier.target.z, TOWN_SPEED, dt)) {
+      v.phase = 'inside';
+      skier.timer = v.minutes;
+      skier.pose = 'hidden';
+    }
+  } else if (v.phase === 'inside') {
+    skier.timer -= dMin;
+    if (skier.timer <= 0) {
+      finishVisit(world, skier, b, v.kind);
+      skier.pose = 'walk';
+      if (v.then === 'home') return goHome(world, skier, false);
+      v.phase = 'back';
+      const pz = plaza(world);
+      skier.target = { x: pz.x + world.rng.range(-3, 3), z: pz.z + world.rng.range(-3, 3) };
+    }
+  } else if (moveToward(world, skier, skier.target.x, skier.target.z, TOWN_SPEED, dt)) {
+    skier.state = 'base';
+    skier.visit = null;
+  }
+}
+
+/** Evening: a guest still in town finishes up at once so the day can end. */
+export function wrapUpVisit(world, skier) {
+  const v = skier.visit;
+  const b = v && world.town.get(v.id);
+  if (b && v.phase !== 'back') finishVisit(world, skier, b, v.kind);
+  skier.visit = null;
+  skier.state = 'gone';
+}
+
+/** Least busy open building of a type, or null. */
+function pickBuilding(world, type, cap = Infinity) {
+  let best = null;
+  let bestN = Infinity;
+  for (const b of openBuildings(world, type)) {
+    const n = guestsInside(world, b);
+    if (n < cap && n < bestN) [best, bestN] = [b, n];
+  }
+  return best;
+}
+
+/** First thing on arrival: beginners rent gear and book a lesson if the town has them. */
+function morningErrands(world, skier) {
+  const skill = skier.guest.skill;
+  if (!skier.rented) {
+    skier.rented = true;
+    const shop = skill < 1.6 ? pickBuilding(world, 'rental') : null;
+    if (shop && world.rng.chance(0.7)) {
+      startVisit(world, skier, shop, 'rental', world.rng.range(6, 12), 'base');
+      return true;
+    }
+  }
+  if (!skier.lessoned) {
+    skier.lessoned = true;
+    const school = skill < 2.2 && (world.lessonsLeft || 0) > 0 ? pickBuilding(world, 'school') : null;
+    if (school && world.rng.chance(skill < 1 ? 0.6 : 0.35)) {
+      world.lessonsLeft -= 1;
+      startVisit(world, skier, school, 'lesson', world.rng.range(55, 80), 'base');
+      return true;
+    }
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------- decisions
 
 function decideAtBase(world, skier) {
   skier.trailId = null;
+  if (world.minutes < LIFTS_CLOSE - 60 && morningErrands(world, skier)) return;
   if (world.minutes >= LIFTS_CLOSE - 8 || skier.energy < 12 || skier.mood < 15) {
     if (skier.mood < 15) think(skier, "I'm not having fun. Heading home.");
     else if (skier.energy < 12) think(skier, "I'm worn out. Great day though!");
@@ -158,6 +295,9 @@ function decideAtBase(world, skier) {
     let inside = 0;
     for (const s of world.skiers.values()) if (s.state === 'lodge') inside++;
     if (world.lodge.closed || inside >= tier.seats) {
+      // The lodge is full: try a café in town.
+      const cafe = pickBuilding(world, 'cafe', BUILDINGS.cafe.seats);
+      if (cafe) return startVisit(world, skier, cafe, 'lunch', world.rng.range(25, 40), 'base');
       // No seat: grab a snack outside and carry on, a little grumpier.
       skier.hadLunch = true;
       skier.energy = Math.min(100, skier.energy + 12);
@@ -200,7 +340,15 @@ function decideAtBase(world, skier) {
   skier.pose = 'walk';
 }
 
-function goHome(world, skier) {
+function goHome(world, skier, apres = true) {
+  // After the lifts close, some guests stop in town on the way home.
+  if (apres && world.minutes > LIFTS_CLOSE - 75 && skier.mood >= 15) {
+    const bar = pickBuilding(world, 'bar', 30);
+    const rink = pickBuilding(world, 'rink', 40);
+    const r = world.rng.next();
+    if (bar && r < 0.45) return startVisit(world, skier, bar, 'bar', world.rng.range(30, 50), 'home');
+    if (rink && r > 0.7) return startVisit(world, skier, rink, 'rink', world.rng.range(25, 40), 'home');
+  }
   const park = world.terrain.base.parking;
   skier.state = 'leaving';
   skier.pose = 'walk';
@@ -516,6 +664,9 @@ export function updateSkier(world, skier, dt, dMin) {
     case 'leaving':
       if (moveToward(world, skier, skier.target.x, skier.target.z, WALK_SPEED, dt)) skier.state = 'gone';
       break;
+    case 'visiting':
+      updateVisit(world, skier, dt, dMin);
+      break;
     default:
       break;
   }
@@ -638,6 +789,13 @@ export function describeSkier(world, skier) {
       return 'Having lunch at the lodge';
     case 'leaving':
       return 'Heading home';
+    case 'visiting': {
+      const b = world.town.get(skier.visit?.id);
+      const name = b ? b.name : 'town';
+      if (skier.visit?.phase === 'walk') return `Heading to ${name}`;
+      if (skier.visit?.phase === 'back') return 'Heading back to the lifts';
+      return { rental: `Renting gear at ${name}`, lesson: `Taking a lesson at ${name}`, lunch: `Having lunch at ${name}`, bar: `Après at ${name}`, rink: `Skating at ${name}` }[skier.visit?.kind] || `At ${name}`;
+    }
     default:
       return '';
   }

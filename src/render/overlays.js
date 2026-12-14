@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { LIFT_TYPES, buildPath, localSlopes, resample, cablePoint } from '../sim/network.js';
 import { ribbonGeometry, slopeColor } from './networkView.js';
+import { BUILDINGS } from '../sim/town.js';
 
 export class Overlays {
   constructor(world, scene) {
@@ -38,6 +39,52 @@ export class Overlays {
     dot.position.copy(this.handle.position);
     dot.renderOrder = 23;
     this.group.add(this.handle, dot);
+  }
+
+  /** Soft shading over the valley floor where the town can go. */
+  _buildTownLand() {
+    const t = this.world.terrain;
+    const step = t.cell;
+    const positions = [];
+    for (let z = 0; z < t.size; z += step) {
+      for (let x = 0; x < t.size; x += step) {
+        if (!t.isTownLand(x + step / 2, z + step / 2)) continue;
+        const v = (px, pz) => [px, t.heightAt(px, pz) + 0.15, pz];
+        const a = v(x, z);
+        const b = v(x + step, z);
+        const c = v(x + step, z + step);
+        const d = v(x, z + step);
+        positions.push(...a, ...c, ...b, ...a, ...d, ...c);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: '#5aa0e6', transparent: true, opacity: 0.2, depthWrite: false }));
+    mesh.renderOrder = 2;
+    return mesh;
+  }
+
+  /** Where a building would go: its lot, green if it fits, red if not. */
+  showLot(type, plan) {
+    this.clear();
+    const s = BUILDINGS[type];
+    const t = this.world.terrain;
+    const color = plan.ok ? '#3fbf6a' : '#e5484d';
+    const lot = new THREE.Mesh(
+      new THREE.BoxGeometry(s.w, 1.2, s.d),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45, depthTest: false }),
+    );
+    lot.position.set(plan.x, t.heightAt(plan.x, plan.z) + 0.6, plan.z);
+    lot.rotation.y = Math.PI / 4;
+    lot.renderOrder = 22;
+    const edge = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(s.w, 1.2, s.d)),
+      new THREE.LineBasicMaterial({ color: '#ffffff', depthTest: false }),
+    );
+    edge.position.copy(lot.position);
+    edge.rotation.y = Math.PI / 4;
+    edge.renderOrder = 23;
+    this.group.add(lot, edge);
   }
 
   /** Soft shading over the base area, where guests can walk. */
@@ -171,11 +218,15 @@ export class Overlays {
     if (this.markerRevision !== world.revision || this.markerMode !== mode) {
       for (const c of [...this.markers.children]) {
         this.markers.remove(c);
-        if (c !== this.baseArea) c.geometry?.dispose();
+        if (c !== this.baseArea && c !== this.townLand) c.geometry?.dispose();
       }
       if (mode === 'lift' || mode === 'trail') {
         this.baseArea = this.baseArea || this._buildBaseArea();
         this.markers.add(this.baseArea);
+      }
+      if (mode === 'town') {
+        this.townLand = this.townLand || this._buildTownLand();
+        this.markers.add(this.townLand);
       }
       if (mode === 'trail') {
         for (const lift of world.lifts.values()) {

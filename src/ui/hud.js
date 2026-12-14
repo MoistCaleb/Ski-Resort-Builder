@@ -15,6 +15,7 @@ export const ICONS = {
     '<svg viewBox="0 0 24 24"><path d="M3 5 21 3M12 4v7M7 11h10v3a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2zM8 16v4M16 16v4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   trail:
     '<svg viewBox="0 0 24 24"><path d="M6 3c4 2 8 3 7 6s-8 3-7 6 7 3 11 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  town: '<svg viewBox="0 0 24 24"><path d="M3 20V11l5-4 5 4v9M13 20v-6l4-3.2 4 3.2v6M2 20h20M7 20v-4h2v4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>',
   remove:
     '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   pause: '<svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>',
@@ -88,7 +89,7 @@ export class Hud {
     // Tool bar
     const tools = el('div', 'toolbar');
     this.toolButtons = {};
-    for (const [mode, label] of [['explore', 'Explore'], ['lift', 'Lift'], ['trail', 'Trail'], ['remove', 'Remove']]) {
+    for (const [mode, label] of [['explore', 'Explore'], ['lift', 'Lift'], ['trail', 'Trail'], ['town', 'Town'], ['remove', 'Remove']]) {
       const b = el('button', 'tool', `${ICONS[mode]}<span>${label}</span>`);
       b.addEventListener('click', () => this.h.setMode(mode));
       tools.append(b);

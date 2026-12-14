@@ -18,7 +18,7 @@ import {
   smooth,
 } from './network.js';
 import { makeGuest, skillLevelIndex } from './guests.js';
-import { chooseExit, updateSkier, placeAtBase } from './skier.js';
+import { chooseExit, updateSkier, placeAtBase, wrapUpVisit } from './skier.js';
 import {
   LIFT_ECON,
   MAX_STOPS,
@@ -30,8 +30,9 @@ import {
   priceDemand,
   reputationDemand,
   trailBuildCost,
+  TREE_CLEAR_COST,
 } from './economy.js';
-import { checkMilestones, closeBooks, closeMonth, earn, initEconomy, sellPasses, spend, startNewDay } from './business.js';
+import { checkMilestones, closeBooks, closeMonth, earn, initEconomy, lockReason, sellPasses, spend, startNewDay } from './business.js';
 import {
   MONTH_SECONDS,
   PRESEASON_MONTHS,
@@ -42,6 +43,8 @@ import {
   winterDemand,
 } from './seasons.js';
 import { cleanName, normalizeRules } from './rules.js';
+import { assignStaff, initStaff, staffDayEnd } from './staff.js';
+import { BUILDINGS, checkSpot, openBuildings, treeUnderBuilding } from './town.js';
 import {
   CLOSED_CM,
   WIND_HOLD_UNTIL,
@@ -88,6 +91,7 @@ export class World {
     this.trails = new Map();
     this.skiers = new Map();
     this.guests = new Map();
+    this.town = new Map(); // town buildings by id
     this.day = 1;
     this.minutes = DAY_START;
     this.speed = 1;
@@ -95,10 +99,12 @@ export class World {
     this.revision = 0; // bumps whenever lifts/trails change, so views can rebuild
     this.events = []; // short messages for the UI
     initEconomy(this);
+    initStaff(this);
     initWeather(this);
     this._resetSeasonStats();
     this._clearTrees();
     this._recomputeNetwork();
+    assignStaff(this);
     this._startDay();
     if (options.start === 'preseason' && this.rules.seasons) {
       this.season.started = false;
@@ -244,6 +250,7 @@ export class World {
     s.clock = 0;
     this.skiers.clear();
     startNewDay(this);
+    assignStaff(this);
     snowMorning(this);
     for (const lift of this.lifts.values()) this._resetLiftRuntime(lift);
     this._recomputeNetwork();
@@ -307,6 +314,13 @@ export class World {
     if (prevMinutes < LIFTS_CLOSE && this.minutes >= LIFTS_CLOSE) {
       this.notify('Lifts are closed for the day. Skiers are heading home.');
     }
+    if (this.minutes >= DAY_END && !this.arrivals.length && this.skiers.size) {
+      // Once everyone is off the mountain, guests lingering in town or walking to
+      // their cars don't hold up the evening.
+      let onHill = false;
+      for (const sk of this.skiers.values()) if (sk.state !== 'visiting' && sk.state !== 'leaving') onHill = true;
+      if (!onHill) this._sendEveryoneHome();
+    }
     if ((this.minutes >= DAY_END && this.skiers.size === 0 && !this.arrivals.length) || this.minutes >= 19 * 60) {
       this._endDay();
     }
@@ -358,6 +372,9 @@ export class World {
     const trails = this.trails.size;
     let count = usable === 0 ? 6 : this._baseDemand(usable, trails);
     count = Math.round(count * rng.range(0.85, 1.15));
+    // Overnight guests at the inn ski too, on top of the day crowd.
+    this.stats.innGuests = usable ? this.innGuests() : 0;
+    count += this.stats.innGuests;
 
     // Returning guests first: happier guests are more likely to come back.
     const returning = [];
@@ -383,13 +400,24 @@ export class World {
   _baseDemand(usable, trails) {
     const size = Math.min(260, 18 + 26 * usable + 5 * trails);
     const price = this.rules.money ? priceDemand(this.ticketPrice, this.reputation) : 1;
-    const season = this.todayDemand.mult * weatherDemand(this);
+    const season = this.todayDemand.mult * weatherDemand(this) * (openBuildings(this, 'rink').length ? 1 + BUILDINGS.rink.demand : 1);
     return Math.round(Math.min(480, size * this.rules.guests * reputationDemand(this.reputation) * price * season));
+  }
+
+  /** End-of-evening sweep: finish town visits and count everyone's day. */
+  _sendEveryoneHome() {
+    for (const [id, sk] of this.skiers) {
+      if (sk.state === 'visiting') wrapUpVisit(this, sk);
+      this._removeSkier(id);
+    }
   }
 
   _endDay() {
     this.phase = 'summary';
     const s = this.stats;
+    // Overnight guests at the inn pay for their rooms.
+    if (s.innGuests) earn(this, s.innGuests * BUILDINGS.inn.spend, 'lodging');
+    const staff = staffDayEnd(this);
     const finance = closeBooks(this);
     const ss = this.seasonStats;
     ss.days += 1;
@@ -397,7 +425,8 @@ export class World {
     ss.bestDay = Math.max(ss.bestDay, s.visitors);
     ss.tickets += finance.ledger.tickets;
     ss.food += finance.ledger.food;
-    ss.costs += finance.ledger.upkeep + finance.ledger.grooming + (finance.ledger.snowmaking || 0);
+    ss.costs += finance.ledger.upkeep + finance.ledger.grooming + (finance.ledger.snowmaking || 0) + (finance.ledger.wages || 0);
+    ss.town = (ss.town || 0) + (finance.ledger.town || 0) + (finance.ledger.lessons || 0) + (finance.ledger.lodging || 0);
     ss.injuries += s.injuries;
     ss.levelUps += s.levelUps;
     ss.moodSum += s.moodSum;
@@ -421,6 +450,7 @@ export class World {
       seasonEnd,
       season: seasonEnd ? { ...ss, year: this.season.year, reputation: this.reputation } : null,
       tomorrow: this.seasonsOn && !seasonEnd ? winterDemand(this.hemisphere, this.season.day + 1) : null,
+      staff: { quit: staff.quit.map((p) => ({ name: p.name, role: p.role })), unhoused: staff.unhoused.length },
       weather: {
         today: this.weather.today,
         forecast: seasonEnd ? null : this.weather.tomorrow,
@@ -452,6 +482,7 @@ export class World {
     this.skiers.clear();
     this._forgetOldGuests();
     startNewDay(this);
+    assignStaff(this);
     weatherOvernight(this);
     for (const lift of this.lifts.values()) this._resetLiftRuntime(lift);
     this._recomputeNetwork();
@@ -578,6 +609,64 @@ export class World {
     }
   }
 
+  // ---------------------------------------------------------------- town
+
+  /** Plan a town building at a tapped point: {ok, error?, x, z, cost, trees, locked?}. */
+  planBuilding(type, p) {
+    const spec = BUILDINGS[type];
+    if (!spec) return { ok: false, error: 'Unknown building.' };
+    const locked = lockReason(spec, this);
+    if (locked) return { ok: false, code: 'locked', error: locked };
+    const spot = checkSpot(this, type, p.x, p.z);
+    if (!spot.ok) return spot;
+    let cost = spec.cost + spot.trees * TREE_CLEAR_COST;
+    const winterPremium = this.seasonsOn && !this.inSummer;
+    if (winterPremium) cost = Math.round((cost * WINTER_BUILD_PREMIUM) / 100) * 100;
+    return { ...spot, type, cost, winterPremium };
+  }
+
+  addBuilding(type, p) {
+    const plan = this.planBuilding(type, p);
+    if (!plan.ok) return plan;
+    if (!spend(this, plan.cost, 'building')) return { ok: false, code: 'money', error: `You need ${money(plan.cost)} for this.` };
+    const spec = BUILDINGS[type];
+    const same = [...this.town.values()].filter((b) => b.type === type).length;
+    const id = this.nextId++;
+    const b = { id, type, name: same ? `${spec.name} ${same + 1}` : spec.name, x: plan.x, z: plan.z, y: plan.y, buildCost: plan.cost, staffed: true };
+    this.town.set(id, b);
+    this._road = null;
+    this._clearTrees();
+    assignStaff(this, { midday: true });
+    this.revision += 1;
+    this._checkMilestones();
+    return { ok: true, building: b };
+  }
+
+  removeBuilding(id) {
+    const b = this.town.get(id);
+    if (!b) return;
+    earn(this, Math.round((b.buildCost || 0) * REMOVE_REFUND), 'refunds');
+    this.town.delete(id);
+    for (const s of this.skiers.values()) {
+      if (s.state === 'visiting' && s.visit?.id === id) {
+        s.state = 'base';
+        s.pose = 'walk';
+      }
+    }
+    this._restoreTrees();
+    assignStaff(this, { midday: true });
+    this.revision += 1;
+  }
+
+  /** Overnight guests at the inn tonight: more when the resort is popular and busy. */
+  innGuests() {
+    let rooms = 0;
+    for (const b of openBuildings(this, 'inn')) rooms += BUILDINGS.inn.rooms;
+    if (!rooms) return 0;
+    const occ = Math.min(1, (0.35 + 0.1 * this.reputation) * this.todayDemand.mult);
+    return Math.round(rooms * occ);
+  }
+
   // ---------------------------------------------------------------- lift stops
 
   /** Ground point at distance d along a lift line from its bottom station. */
@@ -657,7 +746,10 @@ export class World {
     lift.stops = ext.stationDs.map((d) => ({ d, ...this._linePoint(lift, d), queue: [] }));
     lift.buildCost = (lift.buildCost || 0) + ext.cost;
     this._resetLiftRuntime(lift);
-    if (winter) lift.closed = true;
+    if (winter) {
+      lift.closed = true;
+      lift.extending = true;
+    }
     this._clearTrees();
     this._recomputeNetwork();
     this.notify(
@@ -699,8 +791,15 @@ export class World {
     else if (target.kind === 'lift' && this.lifts.has(target.id)) this.lifts.get(target.id).name = name;
     else if (target.kind === 'trail' && this.trails.has(target.id)) this.trails.get(target.id).name = name;
     else if (target.kind === 'skier' && this.guests.has(target.id)) Object.assign(this.guests.get(target.id), { name, named: true });
+    else if (target.kind === 'building' && this.town.has(target.id)) this.town.get(target.id).name = name;
+    else if (target.kind === 'staff' && this.staff.list.some((p) => p.id === target.id)) this.staff.list.find((p) => p.id === target.id).name = name;
     else return null;
     return name;
+  }
+
+  /** A guest spent money in town (shops, lessons, the bar, the rink). */
+  earnTown(amount, category) {
+    earn(this, amount, category);
   }
 
   /** A guest bought lunch. */
@@ -791,7 +890,8 @@ export class World {
         }
         lift.chairs[k] = [];
       }
-      if (wrapped && open && lift.queue.length) this._board(lift, k, lift.queue.splice(0, spec.seats), -1);
+      // A tired operator (no bed in town) misses some chairs.
+      if (wrapped && open && lift.queue.length && !(lift.slow && this.rng.next() < 0.25)) this._board(lift, k, lift.queue.splice(0, spec.seats), -1);
     }
     // Skiers still in line when the lift closes give up and walk down.
     if (!this.liftsOpen && this.minutes >= LIFTS_CLOSE) this._sendQueuesAway(lift);
@@ -1165,7 +1265,7 @@ export class World {
     }
     const lodge = this.terrain.base.lodge;
     if (Math.hypot(tree.x - lodge.x, tree.z - lodge.z) < 14) return true;
-    return false;
+    return treeUnderBuilding(this, tree);
   }
 
   // ---------------------------------------------------------------- queries

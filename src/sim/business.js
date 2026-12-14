@@ -27,6 +27,8 @@ import {
   widenCost,
 } from './economy.js';
 import { PASS_TICKETS, summerDemand } from './seasons.js';
+import { BUILDINGS } from './town.js';
+import { dailyWages } from './staff.js';
 
 export function initEconomy(world) {
   const rules = world.rules || { money: true, startCash: STARTING_CASH };
@@ -54,6 +56,11 @@ export function resetLedger(world) {
     upkeep: 0,
     grooming: 0,
     snowmaking: 0,
+    wages: 0,
+    townUpkeep: 0,
+    town: 0,
+    lessons: 0,
+    lodging: 0,
     loan: 0,
     refunds: 0,
     passes: 0,
@@ -105,7 +112,15 @@ export function dailyCosts(world) {
   let grooming = 0;
   for (const trail of world.trails.values()) grooming += trailGroomingCost(trail);
   const loan = world.loan ? Math.min(world.loan.perDay, world.loan.remaining) : 0;
-  return { upkeep, grooming, loan, total: upkeep + grooming + loan };
+  const town = townUpkeep(world);
+  const wages = world.staff ? dailyWages(world) : 0;
+  return { upkeep, grooming, loan, town, wages, total: upkeep + grooming + loan + town + wages };
+}
+
+export function townUpkeep(world) {
+  let n = 0;
+  for (const b of world.town?.values() || []) n += BUILDINGS[b.type].upkeep;
+  return n;
 }
 
 // ---------------------------------------------------------------- locks
@@ -133,7 +148,7 @@ function winterWithSeasons(world) {
 
 const SUMMER_ONLY = 'Summer project: build it in the off-season';
 
-function lockReason({ research, milestone, summerOnly }, world) {
+export function lockReason({ research, milestone, summerOnly }, world) {
   if (summerOnly && winterWithSeasons(world)) return SUMMER_ONLY;
   if (world.rules?.unlockAll) return null;
   if (research && !hasResearch(world, research)) return `Needs research: ${researchName(research)}`;
@@ -306,6 +321,7 @@ function applyOvernight(world) {
       world.notify(`${lift.name} reopens as a ${spec.name}!`, 'good');
     }
     lift.closed = false;
+    lift.extending = false;
   }
   for (const trail of world.trails.values()) {
     if (trail.pending === 'widen') {
@@ -405,10 +421,12 @@ export function checkMilestones(world, summary) {
 /** Pay the day's bills, update reputation, research and milestones. Returns a finance report. */
 export function closeBooks(world) {
   const s = world.stats;
-  const costs = moneyOn(world) ? dailyCosts(world) : { upkeep: 0, grooming: 0, loan: 0, total: 0 };
-  world.cash -= costs.upkeep + costs.grooming + costs.loan;
+  const costs = moneyOn(world) ? dailyCosts(world) : { upkeep: 0, grooming: 0, loan: 0, town: 0, wages: 0, total: 0 };
+  world.cash -= costs.total;
   world.ledger.upkeep += costs.upkeep;
   world.ledger.grooming += costs.grooming;
+  world.ledger.townUpkeep += costs.town;
+  world.ledger.wages += costs.wages;
   world.ledger.loan += costs.loan;
   if (world.loan) {
     world.loan.remaining -= costs.loan;
@@ -416,9 +434,11 @@ export function closeBooks(world) {
   }
 
   const L = world.ledger;
-  const income = L.tickets + L.food + L.refunds;
-  const spending = L.building + L.upgrades + L.research + L.upkeep + L.grooming + L.snowmaking + L.loan;
-  const operating = L.tickets + L.food - L.upkeep - L.grooming - L.snowmaking;
+  const earned = L.tickets + L.food + L.town + L.lessons + L.lodging;
+  const running = L.upkeep + L.grooming + L.snowmaking + L.wages + L.townUpkeep;
+  const income = earned + L.refunds;
+  const spending = L.building + L.upgrades + L.research + running + L.loan;
+  const operating = earned - running;
 
   // Reputation follows the day's average mood (a happy 70 is about 3.5 stars).
   const before = world.reputation;
@@ -473,7 +493,15 @@ function checkBroke(world) {
 export function monthlyCosts(world) {
   let daily = LODGE_TIERS[world.lodge.tier].upkeep;
   for (const lift of world.lifts.values()) daily += liftUpkeep(lift);
+  daily += townUpkeep(world);
   return Math.round(daily * SUMMER_UPKEEP_DAYS);
+}
+
+/** Summer guests at the inn: hikers and families fill some rooms. */
+export function summerLodging(world, i) {
+  let rooms = 0;
+  for (const b of world.town?.values() || []) if (b.type === 'inn') rooms += BUILDINGS.inn.rooms;
+  return Math.round(rooms * 6 * 0.5 * summerDemand(i) * (0.6 + 0.1 * world.reputation)) * 70;
 }
 
 /** Hikers, bikers and sightseers expected in summer month `i`. */
@@ -487,7 +515,8 @@ export function summerVisitors(world, i) {
 /** Close a summer month's books: summer visitors, upkeep, research, finished projects. */
 export function closeMonth(world, i) {
   const visitors = summerVisitors(world, i);
-  const income = moneyOn(world) ? visitors * SUMMER_SPEND : 0;
+  const lodging = moneyOn(world) ? summerLodging(world, i) : 0;
+  const income = moneyOn(world) ? visitors * SUMMER_SPEND + lodging : 0;
   const costs = moneyOn(world) ? monthlyCosts(world) : 0;
   earn(world, income, 'summer');
   world.cash -= costs;

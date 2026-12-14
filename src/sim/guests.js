@@ -39,6 +39,12 @@ const MIXES = {
   experts: [0.12, 0.32, 0.64],
 };
 
+/** A name for person number n (staff), without touching any random stream. */
+export function personName(n, salt = 0) {
+  const k = Math.abs(Math.imul(n + 1, 2654435761) ^ salt) >>> 0;
+  return `${FIRST[k % FIRST.length]} ${String.fromCharCode(65 + ((k >>> 8) % 26))}.`;
+}
+
 export function makeGuest(rng, id, mix = 'mixed') {
   // Mix of abilities among new visitors.
   const [a, b, c] = MIXES[mix] || MIXES.mixed;

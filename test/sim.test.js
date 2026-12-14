@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { World } from '../src/sim/world.js';
 import { buyUpgrade, startResearch, upgradeOptions } from '../src/sim/business.js';
+import { FREE_STAFF, QUIT_DAYS, assignStaff, beds, fire, hire, housedIds, staffNeeds } from '../src/sim/staff.js';
 import { MAP_TYPES, Terrain } from '../src/sim/terrain.js';
 import { buildPath, difficultyForSlope, rateTrail, resample } from '../src/sim/network.js';
 
@@ -270,7 +271,7 @@ test('anything can be renamed', () => {
 
 // ---------------------------------------------------------------- save / load
 
-import { saveToJson, loadWorld, saveSummary } from '../src/sim/save.js';
+import { saveToJson, loadWorld, saveSummary, serializeWorld } from '../src/sim/save.js';
 
 test('a saved game loads back to the same resort, mid-day', () => {
   const { w } = demoWorld();
@@ -454,6 +455,7 @@ test('a lift can get another stop: the old top becomes a mid-station', () => {
 
 test('skiers ride to the top or get off at the mid-station, and board there', () => {
   const { w, lift } = demoWorld();
+  hire(w, 'operator'); // a mid-station needs its own operator
   assert.ok(w.extendLift(lift.id, { x: 36, z: 36 }).ok);
   assert.ok(lift.closed, 'building in winter closes the lift for the day');
   // A short run from the new top down to the mid-station.
@@ -523,6 +525,7 @@ test('storms put high lifts on wind hold until noon', () => {
   const res = w.addLift({ x: 60, z: 60 }, { x: 26, z: 26 });
   assert.ok(res.ok, res.error);
   const lift = res.lift;
+  hire(w, 'operator');
   assert.ok(lift.top.y > w.terrain.maxHeight * WIND_HOLD_HEIGHT);
   assert.ok(low.top.y < w.terrain.maxHeight * WIND_HOLD_HEIGHT);
   runDay(w);
@@ -544,6 +547,7 @@ test('thin snow closes trails; snowmaking opens them on cold nights, for a price
   assert.ok(trail.snowClosed && trail.closed, 'no snow, no skiing');
   // Install snowmaking (finishes overnight), then let the guns run.
   w.cash = 100000;
+  hire(w, 'snowmaker');
   const res = buyUpgrade(w, { kind: 'trail', id: trail.id }, 'trail:snowmaking');
   assert.ok(res.ok, res.error);
   runDay(w);
@@ -602,4 +606,122 @@ test('each winter has its own snow year, and the reliable rule never deals a thi
     assert.notEqual(w.weather.year, 'thin');
   }
   assert.ok(years.size >= 2);
+});
+
+// ---------------------------------------------------------------- staff and town
+
+import { BUILDINGS, checkSpot } from '../src/sim/town.js';
+
+/** The first spot in the valley where a building of `type` fits. */
+function findSpot(w, type) {
+  for (let u = 0; u < 60; u += 2) {
+    for (let v = -50; v <= 50; v += 3) {
+      const d = w.terrain.size * 0.72 + u * Math.SQRT1_2;
+      const p = { x: d + v * Math.SQRT1_2, z: d - v * Math.SQRT1_2 };
+      const plan = w.planBuilding(type, p);
+      if (plan.ok) return p;
+    }
+  }
+  return null;
+}
+
+test('the first two staff need no beds; the third means everyone does', () => {
+  const { w } = demoWorld();
+  assert.equal(w.staff.list.length, FREE_STAFF);
+  assert.equal(housedIds(w).size, FREE_STAFF);
+  hire(w, 'service');
+  assert.equal(housedIds(w).size, 0, 'no beds yet, nobody is housed');
+  w.cash = 100000;
+  const spot = findSpot(w, 'cabin');
+  assert.ok(spot, 'there is room for a cabin in the valley');
+  const res = w.addBuilding('cabin', spot);
+  assert.ok(res.ok, res.error);
+  assert.equal(beds(w), BUILDINGS.cabin.beds);
+  assert.equal(housedIds(w).size, 3);
+});
+
+test('staff without a bed quit after a few ski days', () => {
+  const { w } = demoWorld();
+  hire(w, 'operator');
+  const before = w.staff.list.length;
+  for (let d = 0; d <= QUIT_DAYS; d++) {
+    runDay(w);
+    if (d < QUIT_DAYS) w.nextDay();
+  }
+  assert.equal(w.lastSummary.staff.quit.length, before, 'everyone walked out');
+  assert.equal(w.staff.list.length, 0);
+});
+
+test('a lift without an operator stays shut; a new hire opens it at once', () => {
+  const { w, lift } = demoWorld();
+  fire(w, 'operator');
+  assert.ok(lift.noStaff && lift.closed);
+  hire(w, 'operator');
+  assert.ok(!lift.noStaff && !lift.closed);
+  assert.equal(staffNeeds(w).operator, 1);
+});
+
+test('town buildings go on flat valley land, beside the road and apart', () => {
+  const { w } = demoWorld();
+  w.cash = 1e6;
+  const lodge = w.terrain.base.lodge;
+  assert.equal(w.planBuilding('cabin', { x: lodge.x, z: lodge.z }).ok, false, 'not in the base area');
+  assert.equal(w.planBuilding('cabin', { x: 60, z: 60 }).ok, false, 'not on the mountain');
+  const road = w.terrain.size * 0.85;
+  assert.equal(w.planBuilding('cabin', { x: road, z: road }).ok, false, 'not on the road');
+  const spot = findSpot(w, 'cabin');
+  assert.ok(w.addBuilding('cabin', spot).ok);
+  assert.equal(w.planBuilding('cabin', spot).ok, false, 'not on top of another building');
+  // Summer-only projects wait for summer.
+  assert.match(w.planBuilding('rink', findSpot(w, 'cabin')).error, /Summer/);
+});
+
+test('guests rent gear, take lessons, have après, and pay for it', () => {
+  const { w } = demoWorld();
+  w.cash = 1e6;
+  for (const type of ['dorm', 'rental', 'school', 'bar']) {
+    const res = w.addBuilding(type, findSpot(w, type));
+    assert.ok(res.ok, `${type}: ${res.error}`);
+  }
+  hire(w, 'service');
+  hire(w, 'service');
+  hire(w, 'instructor');
+  hire(w, 'instructor');
+  assert.ok(w.crew.lessons >= 16);
+  runDay(w);
+  w.nextDay();
+  runDay(w);
+  const L = w.lastSummary.finance.ledger;
+  assert.ok(L.town > 0, 'rentals and après');
+  assert.ok(L.lessons > 0, 'lessons');
+  assert.ok(L.wages > 0, 'staff were paid');
+  assert.ok(L.townUpkeep > 0);
+});
+
+test('too few groomers leave trails ungroomed', () => {
+  const { w, trail } = demoWorld();
+  trail.grooming = 2;
+  fire(w, 'groomer');
+  runDay(w);
+  w.nextDay();
+  assert.equal(w.weather.shortCrew.ungroomed, 1);
+  assert.notEqual(trail.surface, 'groomed');
+});
+
+test('staff and town survive a save; old saves get a crew', () => {
+  const { w } = demoWorld();
+  w.cash = 1e6;
+  w.addBuilding('cabin', findSpot(w, 'cabin'));
+  hire(w, 'service');
+  w.rename({ kind: 'staff', id: w.staff.list[0].id }, 'Big Sal');
+  const back = loadWorld(saveToJson(w));
+  assert.equal(back.town.size, 1);
+  assert.equal(back.staff.list.length, 3);
+  assert.equal(back.staff.list[0].name, 'Big Sal');
+  const old = serializeWorld(w);
+  delete old.state.staff;
+  delete old.town;
+  old.v = 3;
+  const migrated = loadWorld(JSON.parse(JSON.stringify(old)));
+  assert.ok(migrated.staff.list.some((p) => p.role === 'operator'));
 });

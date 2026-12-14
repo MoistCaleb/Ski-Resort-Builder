@@ -2,7 +2,7 @@
 
 import * as THREE from 'three';
 
-const lambert = (color) => new THREE.MeshLambertMaterial({ color, flatShading: true });
+export const lambert = (color) => new THREE.MeshLambertMaterial({ color, flatShading: true });
 
 function buildRoad(terrain, parking) {
   const start = parking.x + 6;
@@ -98,7 +98,7 @@ export function setLodgeTier(base, tier) {
 const windowMat = new THREE.MeshBasicMaterial({ color: '#ffd98a' });
 
 /** One timber building with a steep snowy roof. w: width, d: depth, h: wall height. */
-function cabin(w, d, h, roofColor) {
+export function cabin(w, d, h, roofColor) {
   const g = new THREE.Group();
   const walls = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), lambert('#9c6a45'));
   walls.position.y = h / 2;

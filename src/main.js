@@ -26,6 +26,9 @@ import {
   dailyCosts,
   groomingLock,
   liftUpkeep,
+  lockReason,
+  summerLodging,
+  townUpkeep,
   monthlyCosts,
   researchList,
   summerVisitors,
@@ -42,6 +45,9 @@ import { snowlineFor } from './render/terrainView.js';
 import { PASS_TICKETS, WINTER_BUILD_PREMIUM, WINTER_DAYS, openingMonthName, snowCover, summerMonthIndex, winterDateLabel } from './sim/seasons.js';
 import { ContoursView, TreesView, buildTerrainMesh } from './render/terrainView.js';
 import { NetworkView } from './render/networkView.js';
+import { TownView } from './render/townView.js';
+import { BUILDINGS, BUILDING_ORDER, LODGE_STAFF, toUV } from './sim/town.js';
+import { FREE_STAFF, QUIT_DAYS, ROLES, UNHOUSED_EFFORT, ROLE_ORDER, dailyWages, fire, hire, housedIds, housingReport, staffNeeds, staffOf } from './sim/staff.js';
 import { SkiersView } from './render/skiersView.js';
 import { Overlays } from './render/overlays.js';
 import { Snowfall, buildBase, setLodgeTier } from './render/baseView.js';
@@ -270,6 +276,7 @@ class Game {
     this.base = buildBase(terrain);
     this.root.add(this.base);
     this.network = new NetworkView(this.world, this.root);
+    this.townView = new TownView(this.world, this.root);
     this.skiersView = new SkiersView(this.world, this.root);
     this.overlays = new Overlays(this.world, this.root);
     this.snow = new Snowfall(this.root, terrain.size);
@@ -291,6 +298,7 @@ class Game {
     this.drawing = false;
     this.draft = null;
     this.liftStart = null;
+    this.placing = null;
     this.eventSeen = this.world.eventSeq || 0;
     this.toastQueue = [];
     this.seasonKey = null;
@@ -332,6 +340,7 @@ class Game {
     this.base.traverse((o) => {
       if (o.name === 'snow') o.visible = roofs;
     });
+    this.townView.setRoofSnow(roofs);
   }
 
   // ---------------------------------------------------------------- modes
@@ -341,9 +350,11 @@ class Game {
     this.clearDraft();
     this.liftStart = null;
     this.pending = null;
+    this.placing = null;
     this.overlays.clear();
     this.clearSelection();
     this.hud.setMode(mode);
+    if (mode === 'town') this.showTownPicker();
     this.contours?.setEmphasis(mode === 'lift' || mode === 'trail' || mode === 'extend');
     this.updateHint();
   }
@@ -368,9 +379,19 @@ class Game {
       if (paused) action = { label: 'Start the clock', act: 'play' };
       else if (w.phase === 'running') action = { label: 'Skip to opening day', act: 'skip-summer' };
     } else if (this.mode === 'explore') {
-      text = w.lifts.size === 0
-        ? 'Welcome! Tap Lift below to build your first chairlift.'
-        : 'Tap a skier, trail or lift for details. Drag to move, pinch to zoom.';
+      const unstaffed = [...w.lifts.values()].find((l) => l.noStaff);
+      const H = housingReport(w);
+      if (unstaffed) {
+        text = `${unstaffed.name} has no lift operator, so it’s closed. Hire one from the Staff tab.`;
+        action = { label: 'Staff', act: 'open-staff' };
+      } else if (H.unhoused.length) {
+        text = `${H.unhoused.length} of your staff ${H.unhoused.length === 1 ? 'has' : 'have'} no bed in town. Build housing before they quit.`;
+        action = { label: 'Build housing', act: 'go-town' };
+      } else {
+        text = w.lifts.size === 0
+          ? 'Welcome! Tap Lift below to build your first chairlift.'
+          : 'Tap a skier, trail, lift or building for details. Drag to move, pinch to zoom.';
+      }
       if (paused) action = { label: 'Start the clock', act: 'play' };
     } else if (this.mode === 'extend') {
       const lift = w.lifts.get(this.extendId);
@@ -385,8 +406,14 @@ class Game {
       text = w.lifts.size === 0
         ? 'Build a lift first. Trails start at the top of a lift.'
         : 'Drag down from a lift top (white ring) or a trail. Lift your finger anytime to move the camera.';
+    } else if (this.mode === 'town') {
+      const spec = BUILDINGS[this.placing];
+      text = spec
+        ? `Tap the flat valley floor (shaded blue) to place the ${spec.name.toLowerCase()}.`
+        : 'Pick a building, then tap the valley floor below the base to place it.';
+      action = { label: 'Buildings', act: 'town-picker' };
     } else if (this.mode === 'remove') {
-      text = 'Tap a trail or lift to remove it.';
+      text = 'Tap a trail, lift or town building to remove it.';
     }
     this.hud.setHint(text, action);
   }
@@ -412,6 +439,7 @@ class Game {
     if (this.mode === 'remove') return this.selectAt(sx, sy, true);
     if (this.mode === 'lift') return this.liftTap(sx, sy);
     if (this.mode === 'extend') return this.extendTap(sx, sy);
+    if (this.mode === 'town') return this.townTap(sx, sy);
     if (this.mode === 'trail') {
       const hit = this.groundAt(sx, sy);
       if (hit && this.world.lifts.size) this.hud.toast('Drag (don’t tap) to draw a trail downhill.');
@@ -750,6 +778,10 @@ class Game {
       const c = this.view.worldToScreen(lodge.x, lodge.y + size * 0.6, lodge.z);
       const edge = this.view.worldToScreen(lodge.x + size, lodge.y + size * 0.6, lodge.z - size);
       if (Math.hypot(sx - c.x, sy - c.y) < Math.hypot(edge.x - c.x, edge.y - c.y)) return this.select({ kind: 'lodge' });
+    }
+    const building = this.buildingAtScreen(sx, sy);
+    if (building) return this.select({ kind: 'building', id: building.id }, removing);
+    if (!removing) {
       const skier = this.skiersView.pick(this.view, sx, sy);
       if (skier) return this.select({ kind: 'skier', id: skier.id });
     }
@@ -779,6 +811,12 @@ class Game {
       const c = closestOnPath(trail.path, p.x, p.z);
       if (c.dist < trail.width / 2 + 1.2) consider(c.dist, { kind: 'trail', id: trail.id });
     }
+    for (const b of this.world.town.values()) {
+      const spec = BUILDINGS[b.type];
+      const c = toUV(b.x, b.z);
+      const q = toUV(p.x, p.z);
+      if (Math.abs(q.u - c.u) < spec.d / 2 + 0.5 && Math.abs(q.v - c.v) < spec.w / 2 + 0.5) consider(-0.5, { kind: 'building', id: b.id });
+    }
     const lodge = this.world.terrain.base.lodge;
     const reach = [4, 6, 10][this.world.lodge.tier];
     const dl = Math.hypot(p.x - lodge.x, p.z - lodge.z);
@@ -786,10 +824,24 @@ class Game {
     return best ? best.sel : null;
   }
 
+  /** A town building under a screen point: buildings stand tall, so test their middle on screen. */
+  buildingAtScreen(sx, sy) {
+    let best = null;
+    for (const b of this.world.town.values()) {
+      const spec = BUILDINGS[b.type];
+      const r = Math.min(spec.w, spec.d) * 0.45;
+      const c = this.view.worldToScreen(b.x, b.y + 2.2, b.z);
+      const e = this.view.worldToScreen(b.x + r, b.y + 2.2, b.z - r);
+      const d = Math.hypot(sx - c.x, sy - c.y);
+      if (d < Math.hypot(e.x - c.x, e.y - c.y) && (!best || d < best.d)) best = { d, b };
+    }
+    return best?.b || null;
+  }
+
   select(sel, removing = false) {
     this.selection = sel;
     this.follow = false;
-    this.network.setHighlight(sel.kind === 'skier' || sel.kind === 'lodge' ? null : sel);
+    this.network.setHighlight(sel.kind === 'lift' || sel.kind === 'trail' ? sel : null);
     if (removing) {
       if (sel.kind === 'lodge') return this.clearSelection();
       return this.showRemoveCard(sel);
@@ -805,11 +857,17 @@ class Game {
   }
 
   showRemoveCard(sel) {
-    const thing = sel.kind === 'lift' ? this.world.lifts.get(sel.id) : this.world.trails.get(sel.id);
+    const w = this.world;
+    const thing = sel.kind === 'lift' ? w.lifts.get(sel.id) : sel.kind === 'building' ? w.town.get(sel.id) : w.trails.get(sel.id);
     if (!thing) return;
     const refund = Math.round((thing.buildCost || 0) * REMOVE_REFUND);
+    let what = 'Skiers on it will walk back to the base.';
+    if (sel.kind === 'building') {
+      const spec = BUILDINGS[thing.type];
+      what = spec.beds ? `${spec.beds} staff lose their beds.` : 'Guests inside head back out.';
+    }
     this.hud.showCard(
-      `<h2>Remove ${esc(thing.name)}?</h2><div class="sub">Skiers on it will walk back to the base.${this.world.rules.money ? ` You get ${money(refund)} back from salvage.` : ''}</div>`,
+      `<h2>Remove ${esc(thing.name)}?</h2><div class="sub">${what}${this.world.rules.money ? ` You get ${money(refund)} back from salvage.` : ''}</div>`,
       [
         { label: 'Keep it', kind: 'ghost', onClick: () => this.clearSelection() },
         {
@@ -817,6 +875,7 @@ class Game {
           kind: 'danger',
           onClick: () => {
             if (sel.kind === 'lift') this.world.removeLift(sel.id);
+            else if (sel.kind === 'building') this.world.removeBuilding(sel.id);
             else this.world.removeTrail(sel.id);
             this.clearSelection();
             this.hud.toast(`${thing.name} removed.`);
@@ -861,6 +920,10 @@ class Game {
       body = this.liftCard(lift);
     } else if (sel.kind === 'lodge') {
       body = this.lodgeCard();
+    } else if (sel.kind === 'building') {
+      const b = this.world.town.get(sel.id);
+      if (!b) return this.clearSelection();
+      body = this.buildingCard(b);
     }
     if (fresh) this.hud.showCard(body, buttons, { actions: this.actionsFor(sel), rename: () => this.renameSelection() });
     else this.hud.updateCardBody(body);
@@ -886,6 +949,7 @@ class Game {
   /** The upgrade section of a card. Rebuilt only after something is bought. */
   actionsFor(sel) {
     if (sel.kind === 'skier') return '';
+    if (sel.kind === 'building') return this.buildingActions(sel);
     const w = this.world;
     let html = '';
     if (sel.kind === 'trail') {
@@ -990,6 +1054,51 @@ class Game {
       return;
     }
     if (act === 'extend' && sel?.kind === 'lift') return this.startExtend(sel.id);
+    if (act === 'town-picker') return this.showTownPicker();
+    if (act === 'pick-building') {
+      this.placing = data.type;
+      this.hud.hideCard();
+      this.overlays.clear();
+      this.updateHint();
+      return;
+    }
+    if (act === 'open-staff') {
+      this.resortTab = 'staff';
+      if (this.resortOpen) return this.refreshResort();
+      this.clearSelection();
+      return this.openResort();
+    }
+    if (act === 'go-town') {
+      if (this.resortOpen) this.closeResort();
+      return this.setMode('town');
+    }
+    if (act === 'hire') {
+      const before = housingReport(w);
+      const res = hire(w, data.role);
+      if (!res.ok) return this.hud.toast(res.error, 'error');
+      const after = housingReport(w);
+      if (after.unhoused.length && !before.needed) this.hud.toast(`With ${after.staff} staff, everyone needs a bed in town now. Build a staff cabin or dorm.`, 'error', 4200);
+      else if (after.unhoused.length > before.unhoused.length) this.hud.toast(`${res.person.name} has no bed in town yet.`, 'error');
+      else this.hud.toast(`${res.person.name} joins the team.`, 'good');
+      return this.refreshResort();
+    }
+    if (act === 'fire') {
+      const res = fire(w, data.role);
+      if (!res.ok) return this.hud.toast(res.error, 'error');
+      this.hud.toast(`${res.person.name} has moved on.`);
+      return this.refreshResort();
+    }
+    if (act === 'rename-staff') {
+      const person = w.staff.list.find((p) => p.id === Number(data.id));
+      if (!person) return;
+      const keep = this.resortPrevSpeed;
+      this.resortOpen = false;
+      this.hud.hideModal();
+      return this.renameDialog({ kind: 'staff', id: person.id }, person.name, () => {
+        this.openResort();
+        this.resortPrevSpeed = keep;
+      });
+    }
     if (act === 'extend-cancel') return this.setMode('explore');
     if (act === 'skip-summer') {
       if (!w.inSummer || w.phase !== 'running') return;
@@ -1158,6 +1267,8 @@ class Game {
       <div class="row"><span>Trails from the top</span><b>${tops.length}</b></div>
       ${midRows}
       ${this.world.rules.money ? `<div class="row"><span>Upkeep</span><b>${money(liftUpkeep(lift))}/day</b></div>` : ''}
+      ${lift.noStaff ? `<div class="warn">No lift operator, so it’s closed. It needs ${1 + stops.length} operator${stops.length ? 's (one per station)' : ''}: hire them in the Staff tab.</div>` : ''}
+      ${lift.slow && !lift.noStaff ? '<div class="status">Its operator has no bed in town and works slowly: some chairs go up empty.</div>' : ''}
       ${lift.windHold ? '<div class="status">Wind hold: too windy to run safely. It starts again at noon.</div>' : ''}
       ${lift.pending ? `<div class="status">${this.world.inSummer ? `Becoming a ${esc(LIFT_TYPES[lift.pending].name)} by the end of the month.` : `Closed today for its upgrade. Reopens tomorrow as a ${esc(LIFT_TYPES[lift.pending].name)}.`}</div>` : ''}
       ${warnings.map((x) => `<div class="warn">${esc(x)}</div>`).join('')}`;
@@ -1178,7 +1289,190 @@ class Game {
       </div>
       ${w.rules.money ? `<div class="row"><span>Upkeep</span><b>${money(tier.upkeep)}/day</b></div>` : ''}
       ${w.lodge.pending != null ? `<div class="status">${w.inSummer ? 'Becoming' : 'Closed today while it becomes'} a ${esc(LODGE_TIERS[w.lodge.pending].name.toLowerCase())}${w.inSummer ? ' by the end of the month' : ''}.</div>` : ''}
+      ${w.lodge.noStaff ? `<div class="warn">Closed: the ${esc(tier.name.toLowerCase())} needs ${LODGE_STAFF[w.lodge.tier]} service staff. Hire them in the Staff tab.</div>` : ''}
       ${full ? `<div class="warn">${full} guest${full === 1 ? '' : 's'} couldn’t get a seat today.</div>` : ''}`;
+  }
+
+  /** A town building's card. */
+  buildingCard(b) {
+    const w = this.world;
+    const spec = BUILDINGS[b.type];
+    const today = b.day === w.day ? b : { guests: 0, earned: 0 };
+    let stats = '';
+    let rows = '';
+    if (spec.beds) {
+      const H = housingReport(w);
+      stats = `<div class="stat"><b>${spec.beds}</b><span>Beds</span></div>
+        <div class="stat"><b>${H.beds}</b><span>Beds in town</span></div>
+        <div class="stat"><b>${H.staff}</b><span>Staff</span></div>`;
+      rows = H.needed
+        ? H.unhoused.length
+          ? `<div class="warn">${H.unhoused.length} staff still need a bed. Build more housing.</div>`
+          : `<div class="good-note">${ICONS.check}<span>Every member of staff has a bed.</span></div>`
+        : `<div class="sub">Your first ${FREE_STAFF} staff live locally. From the third hire on, everyone needs a bed here.</div>`;
+    } else if (b.type === 'inn') {
+      stats = `<div class="stat"><b>${spec.rooms}</b><span>Rooms</span></div>
+        <div class="stat"><b>${w.inSummer ? '–' : w.stats.innGuests || 0}</b><span>Guests tonight</span></div>
+        <div class="stat"><b>${w.rules.money ? money(spec.spend) : '–'}</b><span>Per night</span></div>`;
+    } else {
+      stats = `<div class="stat"><b>${today.guests || 0}</b><span>${b.type === 'school' ? 'Lessons today' : 'Guests today'}</span></div>
+        ${w.rules.money ? `<div class="stat"><b>${money(today.earned || 0)}</b><span>Earned today</span></div>
+        <div class="stat"><b>${money(spec.spend)}</b><span>Each</span></div>` : ''}`;
+      if (spec.seats) rows += `<div class="row"><span>Lunch seats</span><b>${spec.seats}</b></div>`;
+    }
+    if (b.type === 'school') {
+      const n = staffOf(w, 'instructor').length;
+      rows += `<div class="row"><span>Instructors</span><b>${n} · ${w.lessonsLeft ?? 0} lessons left today</b></div>`;
+      if (!n) rows += '<div class="warn">No instructors yet, so no lessons. Hire them in the Staff tab.</div>';
+    }
+    if (w.rules.money) rows += `<div class="row"><span>Upkeep</span><b>${money(spec.upkeep)}/day</b></div>`;
+    if (spec.staff) {
+      rows += `<div class="row"><span>Service staff</span><b>${spec.staff}</b></div>`;
+      if (b.staffed === false) rows += `<div class="warn">Closed: not enough service staff. The lodge is served first, then the town in the order it was built.</div>`;
+    }
+    if (w.inSummer && !spec.beds && b.type !== 'inn') rows += '<div class="sub">Quiet until opening day.</div>';
+    return `<h2>${esc(b.name)}</h2>
+      <div class="sub">${b.name !== spec.name ? `${esc(spec.name)} · ` : ''}${esc(spec.blurb)}</div>
+      <div class="stats">${stats}</div>${rows}`;
+  }
+
+  buildingActions(sel) {
+    const b = this.world.town.get(sel.id);
+    if (!b) return '';
+    const spec = BUILDINGS[b.type];
+    const role = spec.beds ? null : b.type === 'school' ? 'instructor' : spec.staff ? 'service' : null;
+    if (!role) return '';
+    const n = staffOf(this.world, role).length;
+    return `<div class="upgrade"><div class="what"><b>${esc(ROLES[role].plural)}</b><small>You have ${n}. ${esc(ROLES[role].blurb)}</small></div>
+      <button class="buy" data-act="open-staff">Staff</button></div>`;
+  }
+
+  /** The list of town buildings to pick from. */
+  showTownPicker() {
+    const w = this.world;
+    this.placing = null;
+    this.overlays.clear();
+    const premium = w.seasonsOn && !w.inSummer && w.rules.money;
+    let html = `<h2>Build in town</h2>
+      <div class="sub">Staff housing, shops, food and lodging go on the flat valley floor below the base (shaded blue).${premium ? ' Building in winter costs more.' : ''}</div>`;
+    let group = null;
+    for (const type of BUILDING_ORDER) {
+      const spec = BUILDINGS[type];
+      if (spec.group !== group) {
+        group = spec.group;
+        html += `<div class="section-title">${esc(group)}</div>`;
+      }
+      const lock = lockReason(spec, w);
+      const extra = [];
+      if (w.rules.money) extra.push(`${money(spec.upkeep)}/day upkeep`);
+      if (spec.staff) extra.push(`${spec.staff} service staff`);
+      if (type === 'school') extra.push('needs instructors');
+      const note = lock
+        ? `<small class="lock">${ICONS.lock}${esc(lock)}</small>`
+        : `<small>${esc(spec.blurb)}${extra.length ? ` ${esc(extra.join(' · '))}.` : ''}</small>`;
+      html += `<div class="upgrade"><div class="what"><b>${esc(spec.name)}</b>${note}</div>
+        <button class="buy" data-act="pick-building" data-type="${type}" ${lock ? 'disabled' : ''}>${w.rules.money ? money(spec.cost) : 'Place'}</button></div>`;
+    }
+    this.hud.showCard(html, []);
+    this.updateHint();
+  }
+
+  townTap(sx, sy) {
+    const w = this.world;
+    if (!this.placing) return this.showTownPicker();
+    const p = this.groundAt(sx, sy);
+    if (!p) return;
+    const type = this.placing;
+    const spec = BUILDINGS[type];
+    const plan = w.planBuilding(type, p);
+    if (plan.code === 'locked') {
+      this.hud.toast(plan.error, 'error');
+      return this.showTownPicker();
+    }
+    this.overlays.showLot(type, plan);
+    if (!plan.ok) {
+      this.hud.showCard(`<h2>${esc(spec.name)}</h2><div class="warn">${esc(plan.error)}</div>`, [
+        { label: 'Other buildings', kind: 'ghost', onClick: () => this.showTownPicker() },
+      ]);
+      return;
+    }
+    const rows = [];
+    if (w.rules.money) {
+      rows.push(`<div class="row"><span>Cost</span><b>${money(plan.cost)}</b></div>`);
+      rows.push(`<div class="row"><span>Upkeep</span><b>${money(spec.upkeep)}/day</b></div>`);
+    }
+    if (plan.trees) rows.push(`<div class="row"><span>Trees cleared</span><b>${plan.trees}</b></div>`);
+    if (spec.beds) rows.push(`<div class="row"><span>Beds</span><b>${spec.beds}</b></div>`);
+    if (spec.staff) rows.push(`<div class="row"><span>Service staff needed</span><b>${spec.staff}</b></div>`);
+    if (type === 'school') rows.push('<div class="row"><span>Staff needed</span><b>Ski instructors</b></div>');
+    const note = plan.winterPremium && w.rules.money ? '<div class="sub">Includes the winter building premium. Summer is cheaper.</div>' : '';
+    this.hud.showCard(
+      `<h2>Build the ${esc(spec.name.toLowerCase())} here?</h2><div class="sub">${esc(spec.blurb)}</div>${rows.join('')}${note}${this.affordNote(plan.cost)}`,
+      [
+        { label: 'Move it', kind: 'ghost', onClick: () => { this.hud.hideCard(); this.overlays.clear(); } },
+        {
+          label: w.rules.money ? `Build · ${money(plan.cost)}` : 'Build',
+          kind: 'primary',
+          onClick: () => {
+            const res = w.addBuilding(type, plan);
+            if (!res.ok) return this.hud.toast(res.error, 'error');
+            this.overlays.clear();
+            this.hud.hideCard();
+            const b = res.building;
+            let msg = `${b.name} built!`;
+            if (spec.staff && !b.staffed) msg += ' Hire service staff to open it.';
+            else if (type === 'school') msg += ' Hire instructors to teach.';
+            this.hud.toast(msg, 'good', 3600);
+            this.placing = null;
+            this.setMode('explore');
+            this.select({ kind: 'building', id: b.id });
+          },
+        },
+      ],
+    );
+  }
+
+  /** The Staff tab: housing, hiring and the team. */
+  staffHtml() {
+    const w = this.world;
+    const H = housingReport(w);
+    const need = staffNeeds(w);
+    const housed = housedIds(w);
+    let html = '<div class="section-title">Housing</div>';
+    if (!H.needed) {
+      html += `<div class="row"><span>Beds in town</span><b>${H.beds}</b></div>
+        <div class="sub">Your first ${FREE_STAFF} staff find their own place to live. Hire a third and <b>everyone</b> needs a bed in town.</div>`;
+    } else {
+      html += `<div class="row"><span>Beds / staff</span><b>${H.beds} / ${H.staff}</b></div>`;
+      if (H.unhoused.length) {
+        html += `<div class="warn">${H.unhoused.length} staff ${H.unhoused.length === 1 ? 'has' : 'have'} no bed. They work at ${Math.round(UNHOUSED_EFFORT * 100)}% speed and quit after ${QUIT_DAYS} ski days without one${H.soonest != null ? ` (the first in ${H.soonest + 1})` : ''}.</div>
+          <div class="upgrade"><div class="what"><b>Build housing</b><small>A staff cabin sleeps 4, a dorm 12.</small></div><button class="buy" data-act="go-town">Town</button></div>`;
+      } else {
+        html += `<div class="good-note">${ICONS.check}<span>Everyone has a bed.</span></div>`;
+      }
+    }
+    html += '<div class="section-title">Hiring</div>';
+    for (const role of ROLE_ORDER) {
+      const R = ROLES[role];
+      const have = staffOf(w, role).length;
+      const n = need[role];
+      const noSchool = role === 'instructor' && !n && !have;
+      const status = noSchool
+        ? `<small class="lock">${ICONS.lock}Build a ski school first.</small>`
+        : `<small>${esc(R.blurb)}${w.rules.money ? ` ${money(R.wage)}/day each.` : ''} <b class="${have < n ? 'short' : ''}">${role === 'instructor' ? `${n} is a good start` : `Need ${n}`}</b></small>`;
+      html += `<div class="upgrade staff-role"><div class="what"><b>${esc(R.plural)}</b>${status}</div>
+        <div class="stepper small"><button data-act="fire" data-role="${role}" ${have ? '' : 'disabled'} aria-label="Let one go">−</button><b>${have}</b><button data-act="hire" data-role="${role}" ${noSchool ? 'disabled' : ''} aria-label="Hire one">+</button></div></div>`;
+    }
+    if (w.rules.money) html += `<div class="row total"><span>Wages per ski day</span><b>${money(dailyWages(w))}</b></div>`;
+    html += '<div class="section-title">The team</div>';
+    for (const p of w.staff.list) {
+      let state = 'Lives locally';
+      if (H.needed) state = housed.has(p.id) ? 'Has a bed' : `<span class="short">No bed · quits in ${Math.max(1, QUIT_DAYS - p.unhoused + 1)} days</span>`;
+      html += `<div class="row person"><span><button class="pencil" data-act="rename-staff" data-id="${p.id}" aria-label="Rename">${ICONS.pencil || '✎'}</button>${esc(p.name)} <small>${esc(ROLES[p.role].name)}</small></span><b>${state}</b></div>`;
+    }
+    if (!w.staff.list.length) html += '<div class="sub">Nobody works here yet.</div>';
+    html += '<div class="sub" style="margin-top:8px">Staff are seasonal: wages are paid on ski days only.</div>';
+    return html;
   }
 
   // ---------------------------------------------------------------- menus
@@ -1198,6 +1492,7 @@ class Game {
          <li><span>Tap the red <b>lift ticket</b> up top for money, research and goals.</span></li>
          <li><span><b>Seasons:</b> summer is for building (no skiers, cheaper construction, big projects). Winter is ${WINTER_DAYS} ski days with holiday crowds. Season passes go on sale on opening day.</span></li>
          <li><span><b>Weather:</b> storms bring powder days (and wind holds on high lifts), warm spells bring slush and then ice. Groom to fix ice and moguls; install <b>snowmaking</b> on trails for thin years. The lift ticket’s <b>Snow</b> tab has the snow report.</span></li>
+         <li><span><b>Town:</b> build staff housing, a rental shop, ski school, café, après bar, ice rink and an inn on the valley floor. Hire lift operators, groomers, snowmakers, instructors and service staff from the lift ticket’s <b>Staff</b> tab. Your first ${FREE_STAFF} staff find their own place to live; hire more and everyone needs a bed in town, or they work slowly and quit.</span></li>
          <li><span>Your resort <b>saves itself</b> every evening. Save any time from the menu; pick it up again from <b>Load game</b>.</span></li>
        </ol>
        <div class="legend">
@@ -1244,7 +1539,7 @@ class Game {
       this.world.speed = prevSpeed;
       after?.();
     };
-    const what = { resort: 'your resort', lift: 'this lift', trail: 'this trail', lodge: 'the lodge', skier: 'this guest' }[target.kind];
+    const what = { resort: 'your resort', lift: 'this lift', trail: 'this trail', lodge: 'the lodge', skier: 'this guest', building: 'this building', staff: 'this staff member' }[target.kind];
     this.hud.showModal(
       `<h2>Rename ${esc(what)}</h2>
        <label class="field-label" for="rename-input">New name</label>
@@ -1272,6 +1567,7 @@ class Game {
     else if (sel.kind === 'trail') current = w.trails.get(sel.id)?.name;
     else if (sel.kind === 'lodge') current = w.lodge.name || LODGE_TIERS[w.lodge.tier].name;
     else if (sel.kind === 'skier') current = w.guests.get(sel.id)?.name;
+    else if (sel.kind === 'building') current = w.town.get(sel.id)?.name;
     this.renameDialog(sel, current || '', () => {
       if (this.selection === sel) this.showInfoCard(true);
     });
@@ -1372,7 +1668,7 @@ class Game {
     const w = this.world;
     const ss = s.season;
     const mood = ss.moodCount ? Math.round(ss.moodSum / ss.moodCount) : null;
-    const revenue = ss.tickets + ss.food + ss.passes;
+    const revenue = ss.tickets + ss.food + ss.passes + (ss.town || 0);
     const profit = revenue - ss.costs;
     const summerCost = monthlyCosts(w) * 7;
     const repUp = ss.reputation - ss.reputationStart;
@@ -1393,7 +1689,8 @@ class Game {
          <div class="row"><span>Lift tickets</span><b class="pos">+${money(ss.tickets)}</b></div>
          <div class="row"><span>Lunch sales</span><b class="pos">+${money(ss.food)}</b></div>
          ${ss.passes ? `<div class="row"><span>Season passes</span><b class="pos">+${money(ss.passes)}</b></div>` : ''}
-         <div class="row"><span>Upkeep and grooming</span><b class="neg">−${money(ss.costs)}</b></div>
+         ${ss.town ? `<div class="row"><span>Town, lessons and rooms</span><b class="pos">+${money(ss.town)}</b></div>` : ''}
+         <div class="row"><span>Upkeep, grooming and wages</span><b class="neg">−${money(ss.costs)}</b></div>
          <div class="row total"><span>Operating profit</span><b class="${profit >= 0 ? 'pos' : 'neg'}">${profit >= 0 ? '+' : '−'}${money(Math.abs(profit))}</b></div>
          <div class="row"><span>Cash</span><b>${money(w.cash)}</b></div>
        </div>` : ''}
@@ -1428,6 +1725,16 @@ class Game {
     if (snowShut) tips.push(`${snowShut} trail${snowShut === 1 ? ' was' : 's were'} closed for lack of snow. Snowmaking on a trail keeps it open on cold nights.`);
     const icy = [...w.trails.values()].filter((t) => t.surface === 'icy').length;
     if (icy) tips.push(`${icy} trail${icy === 1 ? ' is' : 's are'} icy. Grooming fixes ice overnight.`);
+    if (s.staff?.unhoused) {
+      const H = housingReport(w);
+      tips.unshift(`${s.staff.unhoused} staff ${s.staff.unhoused === 1 ? 'has' : 'have'} no bed in town and work slowly.${H.soonest != null ? ` The first will quit in ${H.soonest + 1} ski day${H.soonest ? 's' : ''}.` : ''} Build a staff cabin or dorm.`);
+    }
+    if (!s.seasonEnd) {
+      const need = staffNeeds(w);
+      if (staffOf(w, 'groomer').length < need.groomer) tips.push('Not enough groomers to cover every trail tonight. Hire another groomer, or groom less often.');
+      if (staffOf(w, 'snowmaker').length < need.snowmaker) tips.push('Not enough snowmakers to run every snow gun tonight. Hire one per 3 trails.');
+    }
+    if (s.lessons) tips.push(`${s.lessons} lesson${s.lessons === 1 ? '' : 's'} taught today. Beginners who take one improve much faster.`);
     if (s.seasonEnd) tips.unshift('That was the last day of the season.');
     const mood = s.avgMood;
     const L = f.ledger;
@@ -1437,6 +1744,7 @@ class Game {
     const notes = [];
     if (f.finishedResearch) notes.push(`<div class="good-note">${ICONS.check}<span>Research done: <b>${esc(f.finishedResearch.name)}</b>. Unlocked: ${esc(f.finishedResearch.unlocks)}.</span></div>`);
     for (const m of f.milestones) notes.push(`<div class="good-note">${ICONS.flag}<span>Goal reached: <b>${esc(m.name)}</b>${m.unlocks ? `. Unlocked: ${esc(m.unlocks)}` : ''}</span></div>`);
+    for (const q of s.staff?.quit || []) notes.push(`<div class="warn"><b>${esc(q.name)}</b> (${esc(ROLES[q.role].name.toLowerCase())}) quit: no bed in town.</div>`);
     if (f.loanEvent) notes.push(this.loanNote(f.loanEvent));
     if (f.gameOver) notes.push(`<div class="warn"><b>Bankrupt.</b> You ran out of money${w.loanUsed && w.rules.broke === 'loan' ? ' a second time' : ''} and the bank has taken the resort.</div>`);
     const buttons = f.gameOver
@@ -1467,6 +1775,9 @@ class Game {
        <div class="ledger">
          ${line('Lift tickets', L.tickets, 1)}
          ${line('Lunch sales', L.food, 1)}
+         ${line('Town shops & après', L.town, 1)}
+         ${line('Ski lessons', L.lessons, 1)}
+         ${line('Inn rooms', L.lodging, 1)}
          ${line('Salvage', L.refunds, 1)}
          ${line('Building', L.building, -1)}
          ${line('Upgrades', L.upgrades, -1)}
@@ -1474,6 +1785,8 @@ class Game {
          ${line('Lift & lodge upkeep', L.upkeep, -1)}
          ${line('Grooming', L.grooming, -1)}
          ${line('Snowmaking', L.snowmaking, -1)}
+         ${line('Wages', L.wages, -1)}
+         ${line('Town upkeep', L.townUpkeep, -1)}
          ${line('Loan repayment', L.loan, -1)}
          <div class="row total"><span>Day total</span><b class="${f.profit >= 0 ? 'pos' : 'neg'}">${f.profit >= 0 ? '+' : '−'}${money(Math.abs(f.profit))}</b></div>
          <div class="row"><span>Cash</span><b>${money(f.cash)}</b></div>
@@ -1506,13 +1819,15 @@ class Game {
     const w = this.world;
     const visitors = summerVisitors(w, w.season.month);
     const costs = monthlyCosts(w);
+    const rooms = summerLodging(w, w.season.month);
     return `<div class="section-title">At the end of ${esc(w.monthName)}</div>
       <div class="ledger">
         <div class="row"><span>Summer visitors (${visitors} hikers and bikers)</span><b class="pos">+${money(visitors * SUMMER_SPEND)}</b></div>
-        <div class="row"><span>Upkeep (lifts and lodge, idle)</span><b class="neg">−${money(costs)}</b></div>
-        <div class="row total"><span>Net</span><b>${money(visitors * SUMMER_SPEND - costs)}</b></div>
+        ${rooms ? `<div class="row"><span>Inn rooms</span><b class="pos">+${money(rooms)}</b></div>` : ''}
+        <div class="row"><span>Upkeep (lifts, lodge and town, idle)</span><b class="neg">−${money(costs)}</b></div>
+        <div class="row total"><span>Net</span><b>${money(visitors * SUMMER_SPEND + rooms - costs)}</b></div>
       </div>
-      <div class="sub">Summer visitors ride your lifts to hike and bike. More lifts, a gondola and a good reputation bring more of them.</div>`;
+      <div class="sub">Summer visitors ride your lifts to hike and bike. More lifts, a gondola and a good reputation bring more of them. Staff are seasonal: wages are paid on ski days only.</div>`;
   }
 
   openResort() {
@@ -1524,14 +1839,16 @@ class Game {
       {
         label: 'Done',
         kind: 'primary',
-        onClick: () => {
-          this.hud.hideModal();
-          this.world.speed = this.resortPrevSpeed ?? 0;
-          this.resortOpen = false;
-        },
+        onClick: () => this.closeResort(),
       },
     ], 'wide');
     this.resortOpen = true;
+  }
+
+  closeResort() {
+    this.hud.hideModal();
+    this.world.speed = this.resortPrevSpeed ?? 0;
+    this.resortOpen = false;
   }
 
   refreshResort() {
@@ -1570,7 +1887,7 @@ class Game {
   resortHtml() {
     const w = this.world;
     const tab = this.resortTab;
-    const tabs = [['money', 'Money'], ['snow', 'Snow'], ['research', 'Research'], ['goals', 'Goals']]
+    const tabs = [['money', 'Money'], ['staff', 'Staff'], ['snow', 'Snow'], ['research', 'Research'], ['goals', 'Goals']]
       .filter(([id]) => id !== 'money' || w.rules.money)
       .map(([id, label]) => `<button data-act="tab" data-tab="${id}" class="${tab === id ? 'on' : ''}">${label}</button>`)
       .join('');
@@ -1603,6 +1920,8 @@ class Game {
           ${L.building ? `<div class="row"><span>Building</span><b class="neg">−${money(L.building)}</b></div>` : ''}
           ${L.upgrades ? `<div class="row"><span>Upgrades</span><b class="neg">−${money(L.upgrades)}</b></div>` : ''}
           ${L.research ? `<div class="row"><span>Research</span><b class="neg">−${money(L.research)}</b></div>` : ''}
+          ${L.town ? `<div class="row"><span>Town shops & après</span><b class="pos">+${money(L.town)}</b></div>` : ''}
+          ${L.lessons ? `<div class="row"><span>Ski lessons</span><b class="pos">+${money(L.lessons)}</b></div>` : ''}
           ${L.snowmaking ? `<div class="row"><span>Snowmaking last night</span><b class="neg">−${money(L.snowmaking)}</b></div>` : ''}
         </div>
         ${w.inSummer ? this.summerBillsHtml() : `<div class="section-title">Bills at closing time</div>
@@ -1610,11 +1929,15 @@ class Game {
           <div class="row"><span>Lift upkeep</span><b>${money(lifts)}</b></div>
           <div class="row"><span>${esc(LODGE_TIERS[w.lodge.tier].name)} upkeep</span><b>${money(LODGE_TIERS[w.lodge.tier].upkeep)}</b></div>
           <div class="row"><span>Grooming</span><b>${money(c.grooming)}</b></div>
+          <div class="row"><span>Staff wages</span><b>${money(c.wages)}</b></div>
+          ${c.town ? `<div class="row"><span>Town upkeep</span><b>${money(c.town)}</b></div>` : ''}
           ${c.loan ? `<div class="row"><span>Loan repayment</span><b>${money(c.loan)}</b></div>` : ''}
           <div class="row total"><span>Total</span><b>${money(c.total)}</b></div>
         </div>`}
         ${w.loan ? `<div class="warn">Rescue loan: ${money(w.loan.remaining)} left to repay. Going broke again closes the resort.</div>` : ''}
         <div class="sub" style="margin-top:8px">${{ loan: w.loanUsed ? 'You’ve used your one rescue loan.' : 'If you run out of money, the bank will rescue you once.', gameover: 'If you run out of money, the resort closes.', debt: 'Your cash can go below zero; the bank is patient.' }[w.rules.broke]}</div>`;
+    } else if (tab === 'staff') {
+      body = this.staffHtml();
     } else if (tab === 'snow') {
       body = this.snowReportHtml();
     } else if (tab === 'research') {
@@ -1673,6 +1996,7 @@ class Game {
     setLodgeTier(this.base, w.lodge.tier);
     this.applySeasonLook();
     this.network.update();
+    this.townView.update();
     this.pumpEvents(dt);
     const selectedSkier = this.selection?.kind === 'skier' ? this.selection.id : null;
     this.skiersView.update(selectedSkier);

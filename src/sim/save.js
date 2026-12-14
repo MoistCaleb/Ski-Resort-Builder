@@ -3,8 +3,9 @@
 
 import { World } from './world.js';
 import { Rng } from './rng.js';
+import { assignStaff, staffForOldSave } from './staff.js';
 
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
 
 // Guests are the bulk of a save, so they are stored as rows in this column order.
 const GUEST_FIELDS = ['id', 'name', 'skill', 'preference', 'visits', 'lastMood', 'jacket', 'pants', 'hat', 'totalRuns', 'lastDay', 'named', 'pass'];
@@ -41,6 +42,8 @@ export function serializeWorld(world) {
       monthReports: world.monthReports || [],
       passPrice: world.passPrice,
       weather: world.weather,
+      staff: world.staff,
+      lessonsLeft: world.lessonsLeft,
       day: world.day,
       minutes: world.minutes,
       phase: world.phase,
@@ -65,6 +68,7 @@ export function serializeWorld(world) {
     },
     lifts: [...world.lifts.values()],
     trails: [...world.trails.values()].map((t) => copy(t, TRAIL_SKIP)),
+    town: [...world.town.values()],
     guests: [...world.guests.values()].map((g) => GUEST_FIELDS.map((f) => g[f] ?? null)),
     skiers: [...world.skiers.values()].map((s) => ({ ...s, guest: s.guest.id })),
   };
@@ -111,6 +115,7 @@ export function loadWorld(data) {
 
   world.lifts = new Map(data.lifts.map((l) => [l.id, { ...l }]));
   world.trails = new Map(data.trails.map((t) => [t.id, { ...t, skiing: 0, crowd: 0 }]));
+  world.town = new Map((data.town || []).map((b) => [b.id, { ...b }]));
   world.guests = new Map();
   for (const row of data.guests) {
     const g = {};
@@ -168,6 +173,12 @@ export function loadWorld(data) {
     lift.queue = (lift.queue || []).filter((id) => world.skiers.has(id));
     lift.chairs = (lift.chairs || []).map((c) => c.filter((id) => world.skiers.has(id)));
   }
+  // Saves from before staff: hire a crew for what's built, with time to build beds.
+  if (s.staff) world.staff = { ...s.staff, list: s.staff.list.map((p) => ({ ...p })) };
+  else staffForOldSave(world);
+  const lessons = s.lessonsLeft;
+  assignStaff(world, { midday: true });
+  if (lessons != null) world.lessonsLeft = lessons;
   world.saveId = data.id || null;
   world.revision += 1;
   return world;

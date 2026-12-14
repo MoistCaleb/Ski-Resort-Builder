@@ -267,13 +267,24 @@ export function weatherOvernight(world) {
   W.tomorrow = rollDay(world, r, Math.min(1, winterFraction(world) + 1 / WINTER_DAYS));
   saveRng(world, r);
 
-  // Grooming and snowmaking run tonight.
+  // Grooming and snowmaking run tonight, as far as the night crew stretches:
+  // nightly trails get the cats first.
   let snowmaking = 0;
   let gunsRan = 0;
-  for (const trail of world.trails.values()) {
+  let groomLeft = world.crew ? world.crew.groom : Infinity;
+  let gunsLeft = world.crew ? world.crew.snow : Infinity;
+  let ungroomed = 0;
+  let unmade = 0;
+  const order = [...world.trails.values()].sort((a, b) => b.grooming - a.grooming || a.id - b.id);
+  for (const trail of order) {
     const warm = trail.warmed;
     trail.warmed = false;
-    if (groomedTonight(world, trail)) {
+    let groom = groomedTonight(world, trail);
+    if (groom && trail.length > groomLeft) {
+      groom = false;
+      ungroomed += 1;
+    } else if (groom) groomLeft -= trail.length;
+    if (groom) {
       trail.surface = 'groomed';
       trail.traffic = 0;
       trail.fresh = 0; // the cats pack the leftover snow down
@@ -284,7 +295,9 @@ export function weatherOvernight(world) {
     }
     if (trail.snowmaking && trail.snowOn !== false) {
       const cold = tempAt(world, next.temp, trailSnowY(trail)) <= SNOWMAKING_TEMP;
-      if (cold && trailDepth(world, trail) < SNOWMAKING_TARGET) {
+      if (cold && trailDepth(world, trail) < SNOWMAKING_TARGET && gunsLeft <= 0) unmade += 1;
+      else if (cold && trailDepth(world, trail) < SNOWMAKING_TARGET) {
+        gunsLeft -= 1;
         const cost = snowmakingNightCost(trail.length);
         if (world.payFor(cost, 'snowmaking')) {
           trail.made = (trail.made || 0) + SNOWMAKING_CM;
@@ -297,6 +310,7 @@ export function weatherOvernight(world) {
   }
   W.snowmakingNights += gunsRan ? 1 : 0;
   W.lastSnowmaking = { trails: gunsRan, cost: snowmaking };
+  W.shortCrew = { ungroomed, unmade };
 
   // Tomorrow's weather: most of its snow falls overnight.
   W.morningFresh = Math.round(next.snowfall * 0.6);
@@ -317,6 +331,7 @@ export function morning(world) {
   }
   const storm = WEATHER[W.today.type].wind;
   for (const lift of world.lifts.values()) {
+    if (lift.windHold) lift.closed = !!lift.noStaff;
     lift.windHold = false;
     if (storm && !lift.closed && lift.top.y > world.terrain.maxHeight * WIND_HOLD_HEIGHT) {
       lift.windHold = true;
@@ -331,7 +346,7 @@ export function releaseWindHolds(world) {
   for (const lift of world.lifts.values()) {
     if (!lift.windHold) continue;
     lift.windHold = false;
-    lift.closed = false;
+    lift.closed = !!lift.noStaff;
     n += 1;
   }
   if (n) world.notify(n === 1 ? 'The wind has dropped: the lift on wind hold is running again.' : `The wind has dropped: ${n} lifts are running again.`, 'good');

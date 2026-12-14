@@ -179,3 +179,102 @@ export class TreesView {
 }
 
 export { colored };
+
+/**
+ * Height contour lines, traced across the same triangles as the terrain mesh so they
+ * sit exactly on the surface. Every 5th line is a darker "major" line.
+ */
+export class ContoursView {
+  constructor(terrain, interval = 4, majorEvery = 5) {
+    const res = terrain.resolution;
+    const c = terrain.cell;
+    const h = (i, j) => terrain._rawHeight(i, j);
+    const minor = [];
+    const major = [];
+    const lift = 0.06;
+
+    const traceTri = (a, b, d) => {
+      const lo = Math.min(a[1], b[1], d[1]);
+      const hi = Math.max(a[1], b[1], d[1]);
+      const first = Math.max(1, Math.ceil(lo / interval));
+      for (let k = first; k * interval <= hi; k++) {
+        const level = k * interval;
+        const pts = [];
+        for (const [p, q] of [[a, b], [b, d], [d, a]]) {
+          if ((p[1] - level) * (q[1] - level) < 0) {
+            const t = (level - p[1]) / (q[1] - p[1]);
+            pts.push(p[0] + (q[0] - p[0]) * t, level + lift, p[2] + (q[2] - p[2]) * t);
+          }
+        }
+        if (pts.length === 6) (k % majorEvery === 0 ? major : minor).push(...pts);
+      }
+    };
+
+    for (let j = 0; j < res; j++) {
+      for (let i = 0; i < res; i++) {
+        const v00 = [i * c, h(i, j), j * c];
+        const v10 = [(i + 1) * c, h(i + 1, j), j * c];
+        const v01 = [i * c, h(i, j + 1), (j + 1) * c];
+        const v11 = [(i + 1) * c, h(i + 1, j + 1), (j + 1) * c];
+        traceTri(v00, v11, v10);
+        traceTri(v00, v01, v11);
+      }
+    }
+
+    // Each segment becomes a thin flat strip, so lines keep their width on sharp screens.
+    const make = (arr, color, width) => {
+      const pos = [];
+      const half = width / 2;
+      for (let k = 0; k < arr.length; k += 6) {
+        const ax = arr[k], ay = arr[k + 1] + 0.1, az = arr[k + 2];
+        const bx = arr[k + 3], by = arr[k + 4] + 0.1, bz = arr[k + 5];
+        let px = -(bz - az);
+        let pz = bx - ax;
+        const len = Math.hypot(px, pz) || 1;
+        px = (px / len) * half;
+        pz = (pz / len) * half;
+        // Extend a touch past each end so neighboring strips overlap without gaps.
+        const ex = (pz / half) * 0.12; // unit direction along the segment * overlap
+        const ez = (-px / half) * 0.12;
+        // Drape each corner onto the ground so the strip never dips under the snow.
+        const v = (x, z) => [x, terrain.heightAt(x, z) + 0.2, z];
+        const a1 = v(ax - px - ex, az - pz - ez);
+        const a2 = v(ax + px - ex, az + pz - ez);
+        const b1 = v(bx - px + ex, bz - pz + ez);
+        const b2 = v(bx + px + ex, bz + pz + ez);
+        void ay;
+        void by;
+        pos.push(...a1, ...b1, ...a2, ...a2, ...b1, ...b2);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      // Solid (not see-through) so overlapping strip ends don't stack into dashes.
+      // Strength is set by blending the color toward the snow instead.
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -6,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.renderOrder = 1;
+      return mesh;
+    };
+    this.minor = make(minor, '#6a82ae', 0.22);
+    this.major = make(major, '#4a6090', 0.38);
+    this.snow = new THREE.Color('#e6ecf5');
+    this.minorInk = new THREE.Color('#6a82ae');
+    this.majorInk = new THREE.Color('#4a6090');
+    this.group = new THREE.Group();
+    this.group.add(this.minor, this.major);
+    this.setEmphasis(false);
+  }
+
+  /** Faint while exploring, stronger while building, when slope matters most. */
+  setEmphasis(on) {
+    this.minor.material.color.copy(this.snow).lerp(this.minorInk, on ? 0.55 : 0.25);
+    this.major.material.color.copy(this.snow).lerp(this.majorInk, on ? 0.8 : 0.42);
+  }
+}

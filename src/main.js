@@ -9,7 +9,7 @@ import { MINUTES_PER_SECOND } from './sim/clock.js';
 import { describeSkier, skierSummary } from './sim/skier.js';
 import { SKILL_LEVELS, skillLevelIndex } from './sim/guests.js';
 import { SceneView } from './render/scene.js';
-import { TreesView, buildTerrainMesh } from './render/terrainView.js';
+import { ContoursView, TreesView, buildTerrainMesh } from './render/terrainView.js';
 import { NetworkView } from './render/networkView.js';
 import { SkiersView } from './render/skiersView.js';
 import { Overlays } from './render/overlays.js';
@@ -95,6 +95,8 @@ class Game {
     scene.add(this.root);
     const terrain = this.world.terrain;
     this.root.add(buildTerrainMesh(terrain));
+    this.contours = new ContoursView(terrain);
+    this.root.add(this.contours.group);
     this.trees = new TreesView(terrain);
     this.root.add(this.trees.mesh);
     this.base = buildBase(terrain);
@@ -130,6 +132,7 @@ class Game {
     this.overlays.clear();
     this.clearSelection();
     this.hud.setMode(mode);
+    this.contours?.setEmphasis(mode === 'lift' || mode === 'trail');
     this.updateHint();
   }
 

@@ -51,12 +51,17 @@ import { ContoursView, TreesView, buildTerrainMesh } from './render/terrainView.
 import { NetworkView } from './render/networkView.js';
 import { TownView } from './render/townView.js';
 import { TransportView } from './render/transportView.js';
+import { PatrolView } from './render/patrolView.js';
+import { NightView } from './render/nightView.js';
 import { PATH_COST, pathAt, snapPathPoint } from './sim/paths.js';
 import { officeRect, roadEdge, suggestedRoad } from './sim/site.js';
 import { BUS_LINES, BUS_ORDER, GUESTS_PER_CAR, PARKING_TIERS, busStop, lotRect, parkingCapacity } from './sim/transport.js';
 import { BUILDINGS, BUILDING_ORDER, LODGE_STAFF, fromUV, roadGate, smoothRoad, toUV } from './sim/town.js';
 import { FREE_STAFF, QUIT_DAYS, ROLES, UNHOUSED_EFFORT, ROLE_ORDER, dailyWages, fire, hire, housedIds, housingReport, staffNeeds, staffOf } from './sim/staff.js';
 import { SkiersView } from './render/skiersView.js';
+import { AMBULANCE_MINUTES, AVY_CM, avalancheProne, controlFirst, hasPatrol, openUncontrolled } from './sim/patrol.js';
+import { NIGHT_FAIR, lightsNightCost, litLifts, litTrails, nightReady } from './sim/night.js';
+import { LIFTS_CLOSE } from './sim/clock.js';
 import { Overlays } from './render/overlays.js';
 import { Snowfall, buildBase, setLodgeTier } from './render/baseView.js';
 import { Gestures } from './input/gestures.js';
@@ -295,6 +300,8 @@ class Game {
     this.network = new NetworkView(this.world, this.root);
     this.townView = new TownView(this.world, this.root);
     this.transportView = new TransportView(this.world, this.root);
+    this.patrolView = new PatrolView(this.world, this.root);
+    this.nightView = new NightView(this.world, this.root);
     this.skiersView = new SkiersView(this.world, this.root);
     this.overlays = new Overlays(this.world, this.root);
     this.snow = new Snowfall(this.root, terrain.size);
@@ -474,6 +481,7 @@ class Game {
     });
     this.townView.setRoofSnow(roofs);
     this.transportView.setRoofSnow(roofs);
+    this.patrolView.setRoofSnow(roofs);
   }
 
   /** Turn the camera a 45° step left or right (one step either way from the main angle). */
@@ -548,6 +556,11 @@ class Game {
       } else if (w.stats.parkingFull && !w.inSummer) {
         text = `The parking lot is full: ${w.stats.parkingFull} guest${w.stats.parkingFull === 1 ? ' has' : 's have'} turned around today. Tap the lot to expand it.`;
         action = { label: 'Parking lot', act: 'open-parking' };
+      } else if (!w.inSummer && w.lifts.size && !hasPatrol(w) && (w.stats.injuries || w.avyMorning)) {
+        text = w.avyMorning
+          ? 'Steep trails are closed for avalanche control, and nobody is on ski patrol to clear them. Hire a patroller.'
+          : 'Nobody is on ski patrol: injured guests wait for an ambulance from the valley. Hire a patroller.';
+        action = { label: 'Staff', act: 'open-staff' };
       } else if (H.unhoused.length) {
         text = `${H.unhoused.length} of your staff ${H.unhoused.length === 1 ? 'has' : 'have'} no bed in town. Build housing before they quit.`;
         action = { label: 'Build housing', act: 'go-town' };
@@ -1149,6 +1162,7 @@ class Game {
     if (sel.kind === 'trail') {
       const trail = w.trails.get(sel.id);
       if (!trail) return '';
+      html += this.avyActionsHtml(trail);
       html += '<div class="section-title">Grooming</div><div class="segmented">';
       GROOMING.forEach((g, i) => {
         const lock = groomingLock(w, i);
@@ -1177,7 +1191,7 @@ class Game {
         const short = !o.locked && w.rules.money && w.cash < o.cost && w.rules.broke !== 'debt';
         const note = o.locked
           ? `<small class="lock">${ICONS.lock}${esc(o.locked)}</small>`
-          : `<small>${esc(o.detail)}${o.upkeep > 0 && w.rules.money ? ` +${money(o.upkeep)}/day upkeep.` : ''} ${o.keepsOpen ? (w.inSummer ? 'Ready at the end of the month.' : 'Ready tomorrow.') : 'Closes it for the rest of today.'}</small>`;
+          : `<small>${esc(o.detail)}${o.upkeep > 0 && w.rules.money ? ` +${money(o.upkeep)}/day upkeep.` : ''} ${o.instant ? '' : o.keepsOpen ? (w.inSummer ? 'Ready at the end of the month.' : 'Ready tomorrow.') : 'Closes it for the rest of today.'}</small>`;
         html += `<div class="upgrade"><div class="what"><b>${esc(o.label)}</b>${note}</div>
           <button class="buy" data-act="buy" data-opt="${esc(o.id)}" ${o.locked || short ? 'disabled' : ''}>${w.rules.money ? money(o.cost) : 'Build'}</button></div>`;
       }
@@ -1185,6 +1199,19 @@ class Game {
       html += `<div class="good-note">${ICONS.check}<span>Fully upgraded.</span></div>`;
     }
     if (sel.kind === 'parking') html += this.busLinesHtml();
+    return html;
+  }
+
+  /** Avalanche control choices for a trail closed after a big snowfall. */
+  avyActionsHtml(trail) {
+    if (trail.avy !== 'closed' && trail.avy !== 'working') return '';
+    let html = '<div class="section-title">Avalanche control</div>';
+    if (trail.avy === 'working') return html + '<div class="status">Ski patrol is clearing it now.</div>';
+    const patrol = hasPatrol(this.world);
+    html += `<div class="upgrade"><div class="what"><b>Clear this one first</b><small>${patrol ? 'Patrol does this trail before the others.' : 'Nobody is on ski patrol: hire a patroller in the Staff tab.'}</small></div>
+      <button class="buy" data-act="avy-first" ${patrol ? '' : 'disabled'}>First</button></div>
+      <div class="upgrade"><div class="what"><b>Open without control</b><small>Guests can ski it right away, but it may slide while they’re on it. An avalanche hurts guests and your reputation.</small></div>
+      <button class="buy" data-act="avy-open">Risk it</button></div>`;
     return html;
   }
 
@@ -1225,7 +1252,7 @@ class Game {
       const target = sel.kind === 'lodge' ? { kind: 'lodge' } : { kind: sel.kind, id: sel.id };
       const res = buyUpgrade(w, target, data.opt);
       if (!res.ok) return this.hud.toast(res.error, 'error');
-      this.hud.toast(w.inSummer ? 'Upgrade bought! The work finishes at the end of the month.' : 'Upgrade bought! The work is done overnight.', 'good');
+      this.hud.toast(res.instant ? 'Done! It’s ready now.' : w.inSummer ? 'Upgrade bought! The work finishes at the end of the month.' : 'Upgrade bought! The work is done overnight.', 'good');
       this.hud.setCardActions(this.actionsFor(sel));
       this.showInfoCard(false);
       return;
@@ -1257,6 +1284,29 @@ class Game {
       this.hud.hideCard();
       this.updateHint();
       return;
+    }
+    if (act === 'avy-first' && sel?.kind === 'trail') {
+      const trail = w.trails.get(sel.id);
+      if (trail) controlFirst(w, trail);
+      this.hud.toast(`Patrol will do ${trail?.name || 'this trail'} next.`, 'good');
+      return this.showInfoCard(false);
+    }
+    if (act === 'avy-open' && sel?.kind === 'trail') {
+      if (!this.confirmTap(el)) return;
+      const trail = w.trails.get(sel.id);
+      const res = trail ? openUncontrolled(w, trail) : { ok: false, error: 'No trail.' };
+      if (!res.ok) return this.hud.toast(res.error, 'error');
+      this.hud.setCardActions(this.actionsFor(sel));
+      return this.showInfoCard(false);
+    }
+    if (act === 'night-on') {
+      w.night.on = data.on === '1';
+      w.revision += 1;
+      return this.refreshResort();
+    }
+    if (act === 'night-price') {
+      w.night.price = Math.max(5, Math.min(150, w.night.price + Number(data.step)));
+      return this.refreshResort();
     }
     if (act === 'road-undo') return this.roadUndo();
     if (act === 'road-done') return this.finishRoad(this.roadPts);
@@ -1453,6 +1503,7 @@ class Game {
       <div class="row"><span>Skiing it now</span><b>${this.world.skiersOnTrail(trail.id)}${trail.crowd > 3 ? ' · crowded!' : ''}</b></div>
       <div class="row"><span>Grooming</span><b>${esc(GROOMING[trail.grooming].name)}${this.world.rules.money ? ` · ${money(trailGroomingCost(trail))}/day` : ''}</b></div>
       ${this.snowRows(trail)}
+      ${this.avyRows(trail)}
       ${this.trailFeatures(trail)}
       ${trail.pending ? `<div class="status">${this.world.inSummer ? 'Work in progress: done at the end of the month.' : 'Closed today for work. Reopens tomorrow morning.'}</div>` : ''}
       ${warnings.map((w) => `<div class="warn">${esc(w)}</div>`).join('')}`;
@@ -1476,11 +1527,28 @@ class Game {
       ${trail.snowClosed ? `<div class="warn">Closed: under ${CLOSED_CM} cm of snow. It reopens after a snowfall${trail.snowmaking ? ', or once the snow guns have run' : '. Snowmaking (below) can open it on cold nights'}.</div>` : ''}`;
   }
 
+  /** Avalanche terrain: whether this trail closes after big snowfalls, and today's state. */
+  avyRows(trail) {
+    const w = this.world;
+    if (!avalancheProne(w, trail)) return '';
+    const state = {
+      closed: 'Closed until patrol clears it',
+      working: 'Patrol is clearing it now',
+      risky: 'Open without control!',
+      slid: 'Closed: it avalanched today',
+    }[trail.avy] || (trail.exploders ? 'Remote exploders clear it at 8:30 AM' : `Closes after ${AVY_CM} cm or more of new snow`);
+    const warn = trail.avy === 'risky' ? '<div class="warn">Open without avalanche control. It could slide while guests are on it.</div>' : trail.avy === 'slid' ? '<div class="warn">An avalanche came down this trail today. It reopens tomorrow.</div>' : '';
+    return `<div class="row"><span>Avalanche terrain</span><b>${esc(state)}</b></div>${warn}`;
+  }
+
   trailFeatures(trail) {
     const f = [];
+    if (trail.lights) f.push('Lights');
+    if (trail.exploders) f.push('Remote exploders');
     if (trail.wide) f.push('Widened');
     if (trail.nets) f.push('Safety nets');
     if (trail.regrade) f.push(`Regraded −${trail.regrade * 3}°`);
+    if (trail.dark) f.push('Unlit: closed for the evening');
     return f.length ? `<div class="row"><span>Improvements</span><b>${esc(f.join(' · '))}</b></div>` : '';
   }
 
@@ -1514,6 +1582,8 @@ class Game {
       <div class="row"><span>Trails from the top</span><b>${tops.length}</b></div>
       ${midRows}
       ${this.world.rules.money ? `<div class="row"><span>Upkeep</span><b>${money(liftUpkeep(lift))}/day</b></div>` : ''}
+      ${lift.hut || lift.lights ? `<div class="row"><span>Extras</span><b>${[lift.hut && 'Patrol hut', lift.lights && 'Lights'].filter(Boolean).join(' · ')}</b></div>` : ''}
+      ${lift.dark && w.minutes >= LIFTS_CLOSE ? '<div class="status">Not lit, so it stopped at 4 PM. Put in lights to run it for night skiing.</div>' : ''}
       ${lift.noStaff ? `<div class="warn">No lift operator, so it’s closed. It needs ${1 + stops.length} operator${stops.length ? 's (one per station)' : ''}: hire them in the Staff tab.</div>` : ''}
       ${lift.slow && !lift.noStaff ? '<div class="status">Its operator has no bed in town and works slowly: some chairs go up empty.</div>' : ''}
       ${lift.windHold ? '<div class="status">Wind hold: too windy to run safely. It starts again at noon.</div>' : ''}
@@ -1883,6 +1953,9 @@ class Game {
          <li><span><b>Weather:</b> storms bring powder days (and wind holds on high lifts), warm spells bring slush and then ice. Groom to fix ice and moguls; install <b>snowmaking</b> on trails for thin years. The lift ticket’s <b>Snow</b> tab has the snow report.</span></li>
          <li><span><b>Town:</b> build staff housing, a rental shop, ski school, café, après bar, ice rink and an inn on the valley floor. Hire lift operators, groomers, snowmakers, instructors and service staff from the lift ticket’s <b>Staff</b> tab. Your first ${FREE_STAFF} staff find their own place to live; hire more and everyone needs a bed in town, or they work slowly and quit.</span></li>
          <li><span><b>Walking paths:</b> in Town, draw paths from the base area to each building’s door. A building with no path stays closed.</span></li>
+         <li><span><b>Ski patrol:</b> hire patrollers in the Staff tab. They reach injured guests and take them down by toboggan; a <b>patrol hut</b> at the top of a lift (tap the lift) gets help there sooner. With no patrol, the injured wait ${AMBULANCE_MINUTES} minutes for an ambulance, and the guest remembers.</span></li>
+         <li><span><b>Avalanche control:</b> after ${AVY_CM} cm or more of new snow, steep trails high up start the day closed until a patroller clears them. Research remote exploders to do it automatically. You can open a trail without control, but it might slide.</span></li>
+         <li><span><b>Night skiing:</b> research night lighting, put lights on lifts and trails, and switch it on in the Money tab. Lit runs stay open until 8:30 PM for night-ticket guests, and the lights cost power.</span></li>
          <li><span>Turn the view 45° either way with the arrows on the right (or Q and E).</span></li>
          <li><span><b>Parking:</b> most guests drive, and a full lot turns late arrivals around. Tap the lot to expand it. Research <b>bus contracts</b> to run bus lines: riders need no parking, and buses bring a few more guests.</span></li>
          <li><span>Your resort <b>saves itself</b> every evening. Save any time from the menu; pick it up again from <b>Load game</b>.</span></li>
@@ -2132,6 +2205,11 @@ class Game {
       if (staffOf(w, 'groomer').length < need.groomer) tips.push('Not enough groomers to cover every trail tonight. Hire another groomer, or groom less often.');
       if (staffOf(w, 'snowmaker').length < need.snowmaker) tips.push('Not enough snowmakers to run every snow gun tonight. Hire one per 3 trails.');
     }
+    if (s.injuries && !hasPatrol(w)) tips.unshift(`Nobody is on ski patrol, so injured guests waited ${AMBULANCE_MINUTES} minutes for an ambulance. Hire a patroller in the Staff tab.`);
+    else if (s.responseCount && s.responseSum / s.responseCount > 15) tips.push('Patrol took a while to reach injured guests. Hire another patroller, or build a patrol hut at the top of a lift (tap the lift).');
+    if (s.slides) tips.unshift('An avalanche on an open trail made the news. Trails opened without control can slide.');
+    const avyLeft = [...w.trails.values()].filter((t) => t.avy === 'closed').length;
+    if (avyLeft) tips.push(`${avyLeft} steep trail${avyLeft === 1 ? '' : 's'} stayed closed all day waiting for avalanche control. More patrollers clear them sooner${lockReason({ research: 'avalanche' }, w) ? '; research avalanche control systems for remote exploders' : '; remote exploders clear a trail on their own'}.`);
     if (s.lessons) tips.push(`${s.lessons} lesson${s.lessons === 1 ? '' : 's'} taught today. Beginners who take one improve much faster.`);
     if (s.seasonEnd) tips.unshift('That was the last day of the season.');
     const mood = s.avgMood;
@@ -2168,7 +2246,10 @@ class Game {
        ${wx.forecast ? `<div class="row"><span>Tomorrow</span><b class="forecast">${weatherIcon(wx.forecast.type)}${esc(forecastText(wx.forecast))}</b></div>` : ''}` : ''}
        ${s.byBus ? `<div class="row"><span>Came by bus</span><b>${s.byBus}</b></div>` : ''}
        ${s.parkingFull ? `<div class="row"><span>Turned away (lot full)</span><b>${s.parkingFull}</b></div>` : ''}
-       <div class="row"><span>Injuries</span><b>${s.injuries}</b></div>
+       <div class="row"><span>Injuries</span><b>${s.injuries}${s.responseCount ? ` · patrol reached them in ${Math.round(s.responseSum / s.responseCount)} min on average` : ''}</b></div>
+       ${s.avyCleared ? `<div class="row"><span>Avalanche control</span><b>${s.avyCleared} trail${s.avyCleared === 1 ? '' : 's'} cleared</b></div>` : ''}
+       ${s.slides ? `<div class="row"><span>Avalanches</span><b class="neg">${s.slides}</b></div>` : ''}
+       ${s.nightVisitors ? `<div class="row"><span>Night skiers</span><b>${s.nightVisitors}</b></div>` : ''}
        <div class="row"><span>Longest wait</span><b>${Math.round(s.longestWait)} min</b></div>
        <div class="row"><span>Reputation${repDelta >= 0.05 ? ', rising' : repDelta <= -0.05 ? ', falling' : ''}</span><b>${starsHtml(f.reputation)}</b></div>
        ${w.rules.money ? `<div class="section-title">The books</div>
@@ -2187,6 +2268,7 @@ class Game {
          ${line('Snowmaking', L.snowmaking, -1)}
          ${line('Wages', L.wages, -1)}
          ${line('Bus lines', L.buses, -1)}
+         ${line('Power for the lights', L.lights, -1)}
          ${line('Town upkeep', L.townUpkeep, -1)}
          ${line('Loan repayment', L.loan, -1)}
          <div class="row total"><span>Day total</span><b class="${f.profit >= 0 ? 'pos' : 'neg'}">${f.profit >= 0 ? '+' : '−'}${money(Math.abs(f.profit))}</b></div>
@@ -2199,6 +2281,40 @@ class Game {
   }
 
   // ---------------------------------------------------------------- resort panel
+
+  /** Night skiing: on or off, the night ticket, and what's lit. */
+  nightHtml() {
+    const w = this.world;
+    let html = '<div class="section-title">Night skiing</div>';
+    const lock = lockReason({ research: 'lighting' }, w);
+    if (lock) return html + `<div class="sub">${ICONS.lock} ${esc(lock)}. Then put lights on lifts and trails (tap them) to run them until 8:30 PM.</div>`;
+    const lifts = litLifts(w).length;
+    const trails = litTrails(w).length;
+    const ready = nightReady(w);
+    const on = !!w.night.on;
+    const power = [...litLifts(w)].reduce((n, l) => n + lightsNightCost('lift', l.length), 0) + [...litTrails(w)].reduce((n, t) => n + lightsNightCost('trail', t.length), 0);
+    const fair = Math.round(fairPrice(w.reputation) * NIGHT_FAIR);
+    html += `<div class="segmented">
+        <button data-act="night-on" data-on="1" class="${on ? 'on' : ''}">On<small>Until 8:30 PM</small></button>
+        <button data-act="night-on" data-on="0" class="${on ? '' : 'on'}">Off<small>Close at 4 PM</small></button></div>
+      <div class="row"><span>Lit</span><b>${lifts} lift${lifts === 1 ? '' : 's'} · ${trails} trail${trails === 1 ? '' : 's'}</b></div>
+      ${w.rules.money ? `<div class="row"><span>Power per evening</span><b>${money(power)}</b></div>` : ''}`;
+    if (w.rules.money) {
+      html += `<div class="row"><div class="stepper">
+          <button data-act="night-price" data-step="-5" aria-label="Lower night price">−</button>
+          <b>${money(w.night.price)}</b>
+          <button data-act="night-price" data-step="5" aria-label="Raise night price">+</button>
+        </div><span style="text-align:right;font-size:13px">Night ticket · ${money(fair)} is fair</span></div>`;
+    }
+    const status = !ready
+      ? 'Put lights on at least one lift and a trail from its top (tap them) first.'
+      : w.nightToday
+      ? 'Tonight: the lit lifts and trails run until 8:30 PM. Changes start tomorrow.'
+      : on
+      ? 'Night skiing starts tomorrow evening.'
+      : 'Evening guests buy a cheaper night ticket, and some day guests stay on. Only lit lifts and trails stay open.';
+    return html + `<div class="sub" style="margin-top:6px">${esc(status)}</div>`;
+  }
 
   /** Season pass price and who holds one. */
   passHtml() {
@@ -2312,6 +2428,7 @@ class Game {
         </div><span style="text-align:right;font-size:13px">Guests think ${money(fair)} is fair</span></div>
         <div class="sub" style="margin-top:6px">${esc(word)}. Guests arriving now pay the new price; word gets around by tomorrow.</div>
         ${w.seasonsOn ? this.passHtml() : ''}
+        ${this.nightHtml()}
         ${w.inSummer && !(L.passes || L.refunds || L.building || L.upgrades || L.research) ? '' : `<div class="section-title">${w.inSummer ? `${esc(w.monthName)} so far` : 'Today so far'}</div>`}
         <div class="ledger">
           ${w.inSummer ? '' : `<div class="row"><span>Lift tickets</span><b class="pos">+${money(L.tickets)}</b></div>
@@ -2333,6 +2450,7 @@ class Game {
           <div class="row"><span>Staff wages</span><b>${money(c.wages)}</b></div>
           ${parkingUpkeep(w) ? `<div class="row"><span>Parking upkeep</span><b>${money(parkingUpkeep(w))}</b></div>` : ''}
           ${c.buses ? `<div class="row"><span>Bus lines</span><b>${money(c.buses)}</b></div>` : ''}
+          ${c.lights ? `<div class="row"><span>Power for the lights</span><b>${money(c.lights)}</b></div>` : ''}
           ${c.town ? `<div class="row"><span>Town upkeep</span><b>${money(c.town)}</b></div>` : ''}
           ${c.loan ? `<div class="row"><span>Loan repayment</span><b>${money(c.loan)}</b></div>` : ''}
           <div class="row total"><span>Total</span><b>${money(c.total)}</b></div>
@@ -2401,6 +2519,8 @@ class Game {
     this.network.update();
     this.townView.update();
     this.transportView.update(dt);
+    this.patrolView.update(dt);
+    this.nightView.update();
     this.pumpEvents(dt);
     const selectedSkier = this.selection?.kind === 'skier' ? this.selection.id : null;
     this.skiersView.update(selectedSkier);
@@ -2448,7 +2568,7 @@ Game.prototype.pumpEvents = function pumpEvents(dt) {
   this.toastTimer -= dt;
   if (this.toastTimer <= 0 && this.toastQueue.length && !this.hud.modalOpen) {
     const e = this.toastQueue.shift();
-    this.hud.toast(e.text, e.kind === 'milestone' ? 'milestone' : e.kind === 'month' ? 'info' : 'good', 3000);
+    this.hud.toast(e.text, e.kind === 'milestone' ? 'milestone' : e.kind === 'month' ? 'info' : e.kind === 'alert' ? 'error' : 'good', e.kind === 'alert' ? 4200 : 3000);
     this.toastTimer = 3.2;
   }
 };

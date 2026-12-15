@@ -62,6 +62,10 @@ export function serializeWorld(world) {
       site: { office: world.terrain.base.office, parking: world.terrain.base.parking, road: world.terrain.base.road || null, setup: world.setup || null, officeName: world.officeName || '' },
       parking: world.parking,
       buses: world.buses,
+      patrol: world.patrol,
+      night: world.night,
+      nightToday: !!world.nightToday,
+      avyMorning: world.avyMorning || null,
       totals: world.totals,
       ledger: world.ledger,
       stats: world.stats,
@@ -173,6 +177,11 @@ export function loadWorld(data) {
   // Saves from before parking mattered get a paved lot, so busy resorts aren't suddenly cut short.
   world.parking = s.parking ? { ...world.parking, ...s.parking } : { ...world.parking, tier: 1 };
   world.buses = s.buses ? JSON.parse(JSON.stringify(s.buses)) : {};
+  if (s.patrol) world.patrol = JSON.parse(JSON.stringify(s.patrol));
+  if (s.night) world.night = { ...world.night, ...s.night };
+  world.nightToday = !!s.nightToday;
+  world.nightClose = 20 * 60 + 30;
+  world.avyMorning = s.avyMorning || null;
   world.totals = { ...world.totals, ...s.totals };
   world.ledger = { ...world.ledger, ...s.ledger };
   world.stats = { ...world.stats, ...s.stats };
@@ -199,6 +208,8 @@ export function loadWorld(data) {
   if (s.staff) world.staff = { ...s.staff, list: s.staff.list.map((p) => ({ ...p })) };
   else staffForOldSave(world);
   const lessons = s.lessonsLeft;
+  // Incidents must name skiers that still exist.
+  world.patrol.incidents = world.patrol.incidents.filter((i) => world.skiers.has(i.skierId));
   assignStaff(world, { midday: true });
   if (lessons != null) world.lessonsLeft = lessons;
   world.saveId = data.id || null;

@@ -47,6 +47,8 @@ import { assignStaff, initStaff, staffDayEnd } from './staff.js';
 import { BUILDINGS, checkSpot, distToPolyline, openBuildings, roadPoints, treeUnderBuilding } from './town.js';
 import { checkRoad, defaultOffice, officeRect, planOffice, planParking, planRoadLeg, suggestedRoad } from './site.js';
 import { planPath, refreshPaths } from './paths.js';
+import { initPatrol, patrolMorning, syncPatrol, updatePatrol } from './patrol.js';
+import { NIGHT_CLOSE, NIGHT_END, STAY_ON, closingFor, duskSwitch, initNight, liftRunning, nightDeal, nightDemand, nightMorning } from './night.js';
 import { BUS_LINES, BUS_ORDER, busArrivals, busDemand, busRiders, busRunning, inRect, lotRect, parkingCapacity } from './transport.js';
 import {
   CLOSED_CM,
@@ -109,6 +111,8 @@ export class World {
     this.revision = 0; // bumps whenever lifts/trails change, so views can rebuild
     this.events = []; // short messages for the UI
     initEconomy(this);
+    initPatrol(this);
+    initNight(this);
     initStaff(this);
     initWeather(this);
     this._resetSeasonStats();
@@ -262,6 +266,8 @@ export class World {
     startNewDay(this);
     assignStaff(this);
     snowMorning(this);
+    nightMorning(this);
+    patrolMorning(this);
     for (const lift of this.lifts.values()) this._resetLiftRuntime(lift);
     this._recomputeNetwork();
     this._startDay();
@@ -285,8 +291,24 @@ export class World {
 
   // ---------------------------------------------------------------- clock
 
+  /** Is the mountain running (day lifts, or the lit ones on a night-skiing evening)? */
   get liftsOpen() {
-    return this.minutes >= LIFTS_OPEN && this.minutes < LIFTS_CLOSE;
+    return this.minutes >= LIFTS_OPEN && this.minutes < (this.nightToday ? NIGHT_CLOSE : LIFTS_CLOSE);
+  }
+
+  /** Is this lift turning and boarding now? */
+  liftOpen(lift) {
+    return liftRunning(this, lift);
+  }
+
+  /** When the evening ends: later on a night-skiing day. */
+  get dayEnd() {
+    return this.nightToday ? NIGHT_END : DAY_END;
+  }
+
+  /** Patrol huts moved: restation the patrol. */
+  restation() {
+    syncPatrol(this);
   }
 
   /** Advance the simulation by `realDt` real seconds (scaled by speed). */
@@ -313,26 +335,34 @@ export class World {
     // Arrivals.
     while (this.arrivals.length && this.arrivals[0].time <= this.minutes) {
       const a = this.arrivals.shift();
-      this._spawn(a.guestId, a.by, a.line);
+      this._spawn(a.guestId, a.by, a.line, a.night);
     }
 
     for (const lift of this.lifts.values()) this._updateLift(lift, dt);
     this._updateCrowding();
     for (const skier of this.skiers.values()) updateSkier(this, skier, dt, dMin);
+    updatePatrol(this, dMin, prevMinutes);
     for (const [id, skier] of this.skiers) if (skier.state === 'gone') this._removeSkier(id);
 
     if (prevMinutes < WIND_HOLD_UNTIL && this.minutes >= WIND_HOLD_UNTIL) releaseWindHolds(this);
     if (prevMinutes < LIFTS_CLOSE && this.minutes >= LIFTS_CLOSE) {
-      this.notify('Lifts are closed for the day. Skiers are heading home.');
+      if (this.nightToday) {
+        duskSwitch(this);
+        this.notify('The day lifts are closed. The lit lifts and trails stay open for night skiing until 8:30 PM.');
+      } else this.notify('Lifts are closed for the day. Skiers are heading home.');
     }
-    if (this.minutes >= DAY_END && !this.arrivals.length && this.skiers.size) {
+    if (this.nightToday && prevMinutes < NIGHT_CLOSE && this.minutes >= NIGHT_CLOSE) {
+      this.notify('Night skiing is over. The last skiers are heading home.');
+    }
+    const dayEnd = this.dayEnd;
+    if (this.minutes >= dayEnd && !this.arrivals.length && this.skiers.size) {
       // Once everyone is off the mountain, guests lingering in town or walking to
       // their cars don't hold up the evening.
       let onHill = false;
       for (const sk of this.skiers.values()) if (sk.state !== 'visiting' && sk.state !== 'leaving') onHill = true;
       if (!onHill) this._sendEveryoneHome();
     }
-    if ((this.minutes >= DAY_END && this.skiers.size === 0 && !this.arrivals.length) || this.minutes >= 19 * 60) {
+    if ((this.minutes >= dayEnd && this.skiers.size === 0 && !this.arrivals.length) || this.minutes >= dayEnd + 135) {
       this._endDay();
     }
   }
@@ -412,6 +442,20 @@ export class World {
       const j = Math.floor(rng.next() * (i + 1));
       [modes[i], modes[j]] = [modes[j], modes[i]];
     }
+    // A night session brings evening guests on their own tickets, mostly new faces.
+    const night = this.nightToday && usable ? Math.round(nightDemand(this, count) * rng.range(0.85, 1.15)) : 0;
+    this.stats.nightPlanned = night;
+    const today = new Set(list);
+    const evening = [];
+    for (const g of this.guests.values()) {
+      if (evening.length >= night * 0.4) break;
+      if (g.lastMood !== null && !today.has(g.id) && rng.chance(0.08 + 0.2 * (g.lastMood / 100))) evening.push(g.id);
+    }
+    while (evening.length < night) {
+      const g = makeGuest(rng, this.nextId++, this.rules.skillMix);
+      this.guests.set(g.id, g);
+      evening.push(g.id);
+    }
     const seats = Object.fromEntries(busRunning(this).map((id) => [id, BUS_LINES[id].seats]));
     const pickLine = () => {
       let total = 0;
@@ -439,6 +483,7 @@ export class World {
         const span = by === 'inn' ? 120 : 225;
         return { guestId, by, time: 8 * 60 + 15 + Math.pow(rng.next(), 1.6) * span };
       })
+      .concat(evening.map((guestId) => ({ guestId, by: 'car', night: true, time: 15 * 60 + 45 + Math.pow(rng.next(), 1.3) * 150 })))
       .sort((a, b) => a.time - b.time);
   }
 
@@ -531,6 +576,8 @@ export class World {
     startNewDay(this);
     assignStaff(this);
     weatherOvernight(this);
+    nightMorning(this);
+    patrolMorning(this);
     for (const lift of this.lifts.values()) this._resetLiftRuntime(lift);
     this._recomputeNetwork();
     this._startDay();
@@ -539,7 +586,7 @@ export class World {
 
   // ---------------------------------------------------------------- skiers
 
-  _spawn(guestId, by = 'car', line = null) {
+  _spawn(guestId, by = 'car', line = null, night = false) {
     const guest = this.guests.get(guestId);
     if (!guest) return;
     const rng = this.rng;
@@ -577,7 +624,21 @@ export class World {
       pose: 'walk',
       speed: 0,
     };
-    if (guest.pass) {
+    if (night) {
+      // An evening guest: a night ticket (pass holders ski nights free), dinner already eaten.
+      skier.night = true;
+      skier.hadLunch = true;
+      skier.energy = rng.range(85, 100);
+      this.stats.nightVisitors = (this.stats.nightVisitors || 0) + 1;
+      if (guest.pass) skier.paid = 0;
+      else {
+        earn(this, this.night.price, 'tickets');
+        skier.paid = this.night.price;
+        const deal = this.rules.money ? nightDeal(this) : 0;
+        skier.mood += Math.max(-15, Math.min(8, deal * 25));
+        skier.thoughts.push(deal > 0.2 ? 'Cheap night ticket. Skiing under the lights!' : 'Night skiing under the lights.');
+      }
+    } else if (guest.pass) {
       // Season pass holders already paid; they just love being here.
       skier.paid = 0;
       skier.mood += 3;
@@ -592,6 +653,8 @@ export class World {
       if (deal < -0.25) skier.thoughts.push(`${money(this.ticketPrice)} for a lift ticket? Pricey.`);
       else if (deal > 0.2) skier.thoughts.push('What a bargain of a lift ticket!');
     }
+    // Some day guests stay on for the lights.
+    if (!night && this.nightToday && rng.chance(STAY_ON)) skier.night = true;
     skier.arrivedBy = by;
     if (line) skier.busLine = line;
     guest.visits += 1;
@@ -1016,7 +1079,7 @@ export class World {
   _updateLift(lift, dt) {
     const spec = LIFT_TYPES[lift.type];
     const stops = lift.stops || [];
-    const open = this.liftsOpen && !lift.closed;
+    const open = this.liftOpen(lift);
     const before = lift.phase;
     lift.phase = (lift.phase + spec.speed * dt) % lift.loop;
     for (let k = 0; k < lift.chairs.length; k++) {
@@ -1056,7 +1119,7 @@ export class World {
       if (wrapped && open && lift.queue.length && !(lift.slow && this.rng.next() < 0.25)) this._board(lift, k, lift.queue.splice(0, spec.seats), -1);
     }
     // Skiers still in line when the lift closes give up and walk down.
-    if (!this.liftsOpen && this.minutes >= LIFTS_CLOSE) this._sendQueuesAway(lift);
+    if (!open && this.minutes >= LIFTS_CLOSE) this._sendQueuesAway(lift);
   }
 
   /** Riders get on chair k at station `from` (-1 = bottom) and choose where to get off. */

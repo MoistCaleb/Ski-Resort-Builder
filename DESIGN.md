@@ -150,8 +150,8 @@ The valley below the mountain, competing for limited flat land and budget with p
 2. Money, guest mood and the day cycle.
 3. Season cycle (summer building, winter operating). *Built: 20 ski days per winter, 7 building months per summer, holidays, season passes, summer-only projects, a winter construction premium and a season report. See the README for details.*
 4. Snow, weather, grooming, snowmaking. *Built: daily weather with a forecast, snow years, an elevation-based snowpack with melt, per-trail surfaces, powder days, wind holds, ice after thaws, grooming schedules and snowmaking. See the README.*
-5. Staff and the town (including the housing rule). *Built: five staff roles with wages, the housing rule (unhoused staff work at 70% and quit after 5 ski days), staff cabins and dorms, a rental shop, ski school, café, après bar, ice rink and inn on the valley floor. Patrol arrives with step 6. See the README.*
-6. Patrol, injuries, avalanche control, night skiing.
+5. Staff and the town (including the housing rule). *Built: five staff roles with wages, the housing rule (unhoused staff work at 70% and quit after 5 ski days), staff cabins and dorms, a rental shop, ski school, café, après bar, ice rink and inn on the valley floor. See the README.*
+6. Patrol, injuries, avalanche control, night skiing. *Built: a ski patrol role, patrol huts at lift tops, injury response with toboggan rescues (or a slow valley ambulance with no patrol), avalanche closures after big snowfalls with patrol control work, remote exploders, open-without-control and slides, and night skiing with lit lifts and trails, night tickets and a power bill. See the README.*
 7. Biome presets, milestones, polish.
 
 ## 15. Open questions

@@ -167,10 +167,11 @@ export class Hud {
       const month = world.monthName.slice(0, 3);
       clock = `${ICONS.leaf}<b>${month}</b><span>${n <= 1 ? 'opening next' : `${n} mo to opening`}</span><i class="month-bar" style="width:${progress.toFixed(1)}%"></i>`;
     } else {
-      const evening = world.minutes >= 16 * 60;
+      const evening = world.minutes >= 16 * 60 && !(world.nightToday && world.liftsOpen);
+      const night = world.nightToday && world.liftsOpen && world.minutes >= 16 * 60;
       const date = world.seasonsOn ? winterDateLabel(world.hemisphere, world.season.day) : `Day ${world.day}`;
       const holiday = world.seasonsOn && world.todayDemand.holiday;
-      const note = evening ? '<em>closed</em>' : world.liftsOpen ? (holiday ? '<em>holidays</em>' : '') : '<em>opens 9 AM</em>';
+      const note = evening ? '<em>closed</em>' : night ? '<b class="night-note">night skiing</b>' : world.liftsOpen ? (holiday ? '<em>holidays</em>' : '') : '<em>opens 9 AM</em>';
       const wx = world.weather?.today?.type;
       const icon = wx ? weatherIcon(wx) : world.seasonsOn ? ICONS.flake : ICONS.sun;
       clock = `<i class="wx wx-${wx || 'none'}">${icon}</i><b>${date}</b><span>${world.clockText()}</span>${note}`;

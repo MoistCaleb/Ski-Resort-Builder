@@ -30,6 +30,8 @@ import { PASS_TICKETS, summerDemand } from './seasons.js';
 import { BUILDINGS } from './town.js';
 import { dailyWages } from './staff.js';
 import { BUS_LINES, PARKING_TIERS, busDailyCost, lotBlocker } from './transport.js';
+import { HUT_COST, avalancheProne, explodersCost } from './patrol.js';
+import { lightsCost, lightsNightCost, nightPowerCost } from './night.js';
 
 export function initEconomy(world) {
   const rules = world.rules || { money: true, startCash: STARTING_CASH };
@@ -117,7 +119,8 @@ export function dailyCosts(world) {
   const town = townUpkeep(world);
   const wages = world.staff ? dailyWages(world) : 0;
   const buses = busDailyCost(world);
-  return { upkeep, grooming, loan, town, wages, buses, total: upkeep + grooming + loan + town + wages + buses };
+  const lights = nightPowerCost(world);
+  return { upkeep, grooming, loan, town, wages, buses, lights, total: upkeep + grooming + loan + town + wages + buses + lights };
 }
 
 export function parkingUpkeep(world) {
@@ -179,20 +182,43 @@ export function upgradeOptions(world, target) {
 
 function liftOptions(world, lift) {
   if (!lift) return [];
+  const opts = [];
   const idx = LIFT_TIERS.indexOf(lift.pending || lift.type);
   const next = LIFT_TIERS[idx + 1];
-  if (!next) return [];
-  const econ = LIFT_ECON[next];
-  return [
-    {
+  if (next) {
+    const econ = LIFT_ECON[next];
+    opts.push({
       id: `lift:${next}`,
       label: `Upgrade to ${LIFT_TYPES[next].name}`,
       detail: econ.blurb,
       cost: Math.round((liftBuildCost(lift.length) * econ.upgradeFactor) / 100) * 100,
       upkeep: econ.upkeep - LIFT_ECON[lift.pending || lift.type].upkeep,
       locked: lift.pending ? busyText(world) : lockReason(econ, world),
-    },
-  ];
+    });
+  }
+  if (!lift.hut) {
+    opts.push({
+      id: 'lift:hut',
+      label: 'Build a patrol hut at the top',
+      detail: 'A ski patroller stands by up here, so help reaches guests high on the mountain much sooner. Built in an afternoon; the lift stays open.',
+      cost: HUT_COST,
+      upkeep: 0,
+      locked: null,
+      instant: true,
+    });
+  }
+  if (!lift.lights) {
+    opts.push({
+      id: 'lift:lights',
+      label: 'Put in lights',
+      detail: `Lets this lift run for night skiing. Power on night-skiing evenings: ${money(lightsNightCost('lift', lift.length))}. The lift stays open while they go in.`,
+      cost: lightsCost('lift', lift.length),
+      upkeep: 0,
+      locked: lockReason({ research: 'lighting' }, world),
+      instant: true,
+    });
+  }
+  return opts;
 }
 
 function trailOptions(world, trail) {
@@ -228,6 +254,28 @@ function trailOptions(world, trail) {
       cost: snowmakingCost(trail.length),
       upkeep: 0,
       locked: busy,
+    });
+  }
+  if (!trail.lights) {
+    opts.push({
+      id: 'trail:lights',
+      label: 'Put in lights',
+      detail: `Floodlights so this trail stays open for night skiing. Power on night-skiing evenings: ${money(lightsNightCost('trail', trail.length))}. The trail stays open while they go in.`,
+      cost: lightsCost('trail', trail.length),
+      upkeep: 0,
+      locked: lockReason({ research: 'lighting' }, world),
+      instant: true,
+    });
+  }
+  if (!trail.exploders && avalancheProne(world, trail)) {
+    opts.push({
+      id: 'trail:exploders',
+      label: 'Install remote exploders',
+      detail: 'Gas exploders clear this trail of avalanche danger at 8:30 AM on their own, so patrol is free for everything else.',
+      cost: explodersCost(trail.length),
+      upkeep: 0,
+      locked: lockReason({ research: 'avalanche' }, world),
+      instant: true,
     });
   }
   if ((trail.regrade || 0) < MAX_REGRADE) {
@@ -315,6 +363,19 @@ export function buyUpgrade(world, target, optionId) {
   if (!spend(world, opt.cost, 'upgrades')) return { ok: false, error: `You need ${money(opt.cost)} for this.` };
   const where = target.kind === 'lodge' ? world.lodge.name || 'The lodge' : null;
   const summer = inSummer(world);
+
+  // Small additions go in at once, without closing anything.
+  if (opt.instant) {
+    const thing = target.kind === 'lift' ? world.lifts.get(target.id) : world.trails.get(target.id);
+    const what = optionId.split(':')[1];
+    if (what === 'hut') thing.hut = true;
+    if (what === 'lights') thing.lights = true;
+    if (what === 'exploders') thing.exploders = true;
+    thing.buildCost = (thing.buildCost || 0) + opt.cost;
+    if (what === 'hut') world.restation?.();
+    world.revision += 1;
+    return { ok: true, instant: true };
+  }
 
   if (target.kind === 'lift') {
     const lift = world.lifts.get(target.id);
@@ -478,13 +539,14 @@ export function checkMilestones(world, summary) {
 /** Pay the day's bills, update reputation, research and milestones. Returns a finance report. */
 export function closeBooks(world) {
   const s = world.stats;
-  const costs = moneyOn(world) ? dailyCosts(world) : { upkeep: 0, grooming: 0, loan: 0, town: 0, wages: 0, buses: 0, total: 0 };
+  const costs = moneyOn(world) ? dailyCosts(world) : { upkeep: 0, grooming: 0, loan: 0, town: 0, wages: 0, buses: 0, lights: 0, total: 0 };
   world.cash -= costs.total;
   world.ledger.upkeep += costs.upkeep;
   world.ledger.grooming += costs.grooming;
   world.ledger.townUpkeep += costs.town;
   world.ledger.wages += costs.wages;
   world.ledger.buses = (world.ledger.buses || 0) + costs.buses;
+  world.ledger.lights = (world.ledger.lights || 0) + costs.lights;
   world.ledger.loan += costs.loan;
   if (world.loan) {
     world.loan.remaining -= costs.loan;
@@ -493,7 +555,7 @@ export function closeBooks(world) {
 
   const L = world.ledger;
   const earned = L.tickets + L.food + L.town + L.lessons + L.lodging;
-  const running = L.upkeep + L.grooming + L.snowmaking + L.wages + L.townUpkeep + (L.buses || 0);
+  const running = L.upkeep + L.grooming + L.snowmaking + L.wages + L.townUpkeep + (L.buses || 0) + (L.lights || 0);
   const income = earned + L.refunds;
   const spending = L.building + L.upgrades + L.research + running + L.loan;
   const operating = earned - running;
@@ -504,6 +566,8 @@ export function closeBooks(world) {
     const target = (s.moodSum / s.moodCount / 100) * 5;
     world.reputation = Math.max(0, Math.min(5, world.reputation * 0.65 + target * 0.35));
   }
+  // An avalanche on an open trail makes the news.
+  if (s.slides) world.reputation = Math.max(0, world.reputation - 0.3 * s.slides);
 
   world.totals.levelUps += s.levelUps;
   world.totals.visitors += s.visitors;

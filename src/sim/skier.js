@@ -10,6 +10,8 @@ import { BUILDINGS, doorOf, openBuildings } from './town.js';
 import { busStop, carSpot } from './transport.js';
 import { officeDoor } from './site.js';
 import { routeTo } from './paths.js';
+import { reportInjury } from './patrol.js';
+import { closingFor, liftRunning } from './night.js';
 
 const WALK_SPEED = 1.5;
 const HIKE_SPEED = 1.0;
@@ -69,7 +71,7 @@ function exitAppeal(world, skier, lift, k) {
  * based on the best trail from any station above, and the line.
  */
 export function liftAppeal(world, skier, lift, from = -1) {
-  if (lift.closed) return 0;
+  if (lift.closed || afterHours(world, lift)) return 0;
   const n = (lift.stops || []).length;
   let best = 0;
   for (let k = from + 1; k <= n; k++) best = Math.max(best, exitAppeal(world, skier, lift, k));
@@ -90,6 +92,11 @@ export function chooseExit(world, skier, lift, from = -1) {
 }
 
 // ---------------------------------------------------------------- helpers
+
+/** After 4 PM, only lit lifts on a night-skiing evening keep turning. */
+function afterHours(world, lift) {
+  return world.minutes >= LIFTS_CLOSE && !liftRunning(world, lift);
+}
 
 function think(skier, text) {
   if (skier.thoughts[0] === text) return;
@@ -344,7 +351,7 @@ function morningErrands(world, skier) {
 function decideAtBase(world, skier) {
   skier.trailId = null;
   if (world.minutes < LIFTS_CLOSE - 60 && morningErrands(world, skier)) return;
-  if (world.minutes >= LIFTS_CLOSE - 8 || skier.energy < 12 || skier.mood < 15) {
+  if (world.minutes >= closingFor(world, skier) - 8 || skier.energy < 12 || skier.mood < 15) {
     if (skier.mood < 15) think(skier, "I'm not having fun. Heading home.");
     else if (skier.energy < 12) think(skier, "I'm worn out. Great day though!");
     goHome(world, skier);
@@ -529,8 +536,14 @@ function finishRun(world, skier) {
 /** Get in line for a lift at the bottom (stop -1) or at a mid-station. */
 function joinLift(world, skier, lift, stop = -1) {
   if (stop >= (lift.stops || []).length) stop = -1;
-  if (!world.liftsOpen || lift.closed || !liftAppeal(world, skier, lift, stop)) {
-    const why = lift.closed ? 'This lift is closed for work today.' : world.liftsOpen ? 'This lift goes nowhere.' : 'The lift is closed. Walking down.';
+  if (!liftRunning(world, lift) || !liftAppeal(world, skier, lift, stop)) {
+    const why = lift.closed
+      ? 'This lift is closed for work today.'
+      : world.nightToday && !lift.lights && world.minutes >= LIFTS_CLOSE
+      ? 'This lift isn’t lit for night skiing. Walking down.'
+      : liftRunning(world, lift)
+      ? 'This lift goes nowhere.'
+      : 'The lift is closed. Walking down.';
     return startHike(world, skier, why);
   }
   skier.state = 'queue';
@@ -564,7 +577,7 @@ function handleTrailEnd(world, skier, trail) {
 }
 
 function wantsToStop(world, skier) {
-  return world.minutes >= LIFTS_CLOSE - 8 || skier.energy < 12 || skier.mood < 15;
+  return world.minutes >= closingFor(world, skier) - 8 || skier.energy < 12 || skier.mood < 15;
 }
 
 function handleExit(world, skier, trail, exit) {
@@ -582,7 +595,7 @@ function handleExit(world, skier, trail, exit) {
   }
   if (exit.kind === 'lift') {
     const lift = world.lifts.get(exit.liftId);
-    if (!lift || !world.liftsOpen || lift.closed || wantsToStop(world, skier)) return false;
+    if (!lift || !liftRunning(world, lift) || wantsToStop(world, skier)) return false;
     const stop = exit.stop ?? -1;
     const go = liftAppeal(world, skier, lift, stop) * 0.8;
     const stay = 0.6;
@@ -697,12 +710,8 @@ export function updateSkier(world, skier, dt, dMin) {
       }
       break;
     case 'injured':
-      skier.timer -= dt;
-      if (skier.timer <= 0) {
-        // Prototype: patrol isn't built yet, so injured skiers simply leave.
-        skier.mood = Math.min(skier.mood, 20);
-        skier.state = 'gone';
-      }
+    case 'sled':
+      // Patrol (patrol.js) looks after them from here.
       break;
     case 'hiking': {
       const pz = plaza(world);
@@ -784,10 +793,8 @@ function updateSkiing(world, skier, dt, dMin) {
     skier.speed = 0;
     const injuryChance = world.rules.injuries ? (gap > 1 ? 0.08 : 0.01) * (trail.nets ? 0.35 : 1) : 0;
     if (world.rng.next() < injuryChance) {
-      skier.state = 'injured';
-      skier.pose = 'fallen';
-      skier.timer = 6;
       world.stats.injuries += 1;
+      reportInjury(world, skier);
       think(skier, 'Ouch! I think I hurt my knee.');
       world.notify(`${skier.guest.name} was injured on ${trail.name}.`);
     } else {
@@ -850,8 +857,16 @@ export function describeSkier(world, skier) {
       return trail ? `Skiing ${trail.name} (${DIFFICULTIES[trail.difficulty].name})` : 'Skiing';
     case 'fallen':
       return trail ? `Fell on ${trail.name}, getting back up` : 'Getting back up';
-    case 'injured':
-      return 'Injured, waiting for help';
+    case 'injured': {
+      const inc = world.patrol?.incidents.find((i) => i.skierId === skier.id);
+      const wait = inc ? Math.round(world.minutes - inc.at) : 0;
+      if (inc?.state === 'help') return 'Injured: ski patrol is treating them';
+      if (inc?.state === 'coming') return `Injured: ski patrol is on the way (${wait} min so far)`;
+      if (inc?.state === 'ambulance') return `Injured: waiting ${wait} min for the valley ambulance`;
+      return `Injured, waiting for help (${wait} min)`;
+    }
+    case 'sled':
+      return 'Riding the patrol toboggan down';
     case 'hiking':
       return 'Walking down to the base';
     case 'lodge':

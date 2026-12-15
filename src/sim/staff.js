@@ -1,4 +1,5 @@
-// Staff: who runs the mountain. Lift operators open lifts, groomers and snowmakers
+// Staff: who runs the mountain. Lift operators open lifts, ski patrol answers injuries
+// and does avalanche control (patrol.js), groomers and snowmakers
 // work the night shift, instructors teach at the ski school and service staff run the
 // lodge and the town. Your first FREE_STAFF people find their own place to live; from
 // the next hire on, everyone needs a bed in town. Unhoused staff work slower and quit
@@ -6,15 +7,17 @@
 
 import { personName } from './guests.js';
 import { BUILDINGS, LODGE_STAFF } from './town.js';
+import { patrolNeeded, syncPatrol } from './patrol.js';
 
 export const ROLES = {
   operator: { name: 'Lift operator', plural: 'Lift operators', wage: 90, blurb: 'Run a lift. Each lift needs one, plus one per mid-station.' },
+  patrol: { name: 'Ski patroller', plural: 'Ski patrol', wage: 120, blurb: 'Reach injured guests and take them down, and clear steep trails after big snowfalls.' },
   groomer: { name: 'Groomer', plural: 'Groomers', wage: 110, blurb: 'Drive a snowcat at night: each grooms about 1.6 km of trail.' },
   snowmaker: { name: 'Snowmaker', plural: 'Snowmakers', wage: 100, blurb: 'Run the snow guns at night: each looks after 3 trails.' },
   instructor: { name: 'Ski instructor', plural: 'Ski instructors', wage: 100, blurb: 'Teach at the ski school: 8 lessons a day each.' },
   service: { name: 'Service staff', plural: 'Service staff', wage: 70, blurb: 'Run the lodge kitchen, the shops, the café, the bar and the inn.' },
 };
-export const ROLE_ORDER = ['operator', 'groomer', 'snowmaker', 'instructor', 'service'];
+export const ROLE_ORDER = ['operator', 'patrol', 'groomer', 'snowmaker', 'instructor', 'service'];
 
 /** Staff who don't need a bed. Hire one more and everyone does. */
 export const FREE_STAFF = 2;
@@ -124,6 +127,7 @@ export function staffNeeds(world) {
   }
   return {
     operator,
+    patrol: patrolNeeded(world),
     groomer: Math.ceil(groom / GROOM_PER_GROOMER - 1e-6),
     snowmaker: Math.ceil(snow / TRAILS_PER_SNOWMAKER),
     // Instructors: as many as you like once there's a school; 2 is a good start.
@@ -197,6 +201,7 @@ export function assignStaff(world, { midday = false } = {}) {
     lessons: townHas(world, 'school') ? Math.floor(sum('instructor') * LESSONS_PER_INSTRUCTOR + 1e-6) : 0,
   };
   world.lessonsLeft = midday ? Math.min(world.lessonsLeft ?? world.crew.lessons, world.crew.lessons) : world.crew.lessons;
+  syncPatrol(world);
 }
 
 // ---------------------------------------------------------------- end of a ski day
@@ -232,7 +237,7 @@ export function staffForOldSave(world) {
   world.staff = { list: [], next: 1, grace: 0 };
   const need = staffNeeds(world);
   for (const role of ROLE_ORDER) {
-    const n = Math.max(role === 'operator' || role === 'groomer' ? 1 : 0, need[role]);
+    const n = role === 'patrol' ? 0 : Math.max(role === 'operator' || role === 'groomer' ? 1 : 0, need[role]);
     for (let k = 0; k < n; k++) {
       const id = world.staff.next++;
       world.staff.list.push({ id, name: personName(id, world.seed), role, hired: world.day, unhoused: 0 });

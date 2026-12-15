@@ -140,6 +140,11 @@ svg {
   color: var(--red-dark);
 }
 
+.pill .night-note {
+  font: 600 13px/1 var(--text);
+  color: #3b4aa8;
+}
+
 .clock svg {
   color: var(--red);
 }
@@ -1520,7 +1525,8 @@ body.card-open .hint {
 }
 
 @media (max-width: 440px) {
-  .pill em {
+  .pill em,
+  .pill .night-note {
     display: none;
   }
 }

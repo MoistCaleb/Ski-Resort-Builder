@@ -942,3 +942,170 @@ test('old saves get paths to their buildings', () => {
   assert.equal(back.town.get(cabin.id).connected, true);
   assert.ok(back.paths.size >= 1);
 });
+
+// ---------------------------------------------------------------- patrol, avalanches, night skiing
+
+import { AMBULANCE_MINUTES, EXPLODERS_AT, avalancheProne, patrolMorning, reportInjury, slide, openUncontrolled } from '../src/sim/patrol.js';
+import { NIGHT_CLOSE } from '../src/sim/night.js';
+
+/** Run the clock until `minutes` (or the day ends). */
+function runUntil(w, minutes) {
+  for (let k = 0; k < 8000 && w.phase === 'running' && w.minutes < minutes; k++) w.update(0.25);
+}
+
+/** Hurt the first guest seen skiing, and return them. */
+function hurtSomeone(w) {
+  for (let k = 0; k < 4000; k++) {
+    w.update(0.25);
+    const s = [...w.skiers.values()].find((x) => x.state === 'skiing' && x.y > 15);
+    if (s) {
+      w.stats.injuries += 1;
+      reportInjury(w, s);
+      return s;
+    }
+  }
+  throw new Error('nobody skiing');
+}
+
+test('ski patrol reaches injured guests quickly; with no patrol an ambulance takes far longer', () => {
+  const { w } = demoWorld();
+  w.rules.injuries = false; // only the injury this test makes
+  w.cash = 1e6;
+  assert.ok(hire(w, 'patrol').ok);
+  const s = hurtSomeone(w);
+  const at = w.minutes;
+  assert.equal(w.patrol.incidents.length, 1);
+  runUntil(w, at + 60);
+  assert.ok(!w.skiers.has(s.id), 'taken down');
+  assert.equal(w.stats.responseCount, 1);
+  const fast = w.stats.responseSum;
+  assert.ok(fast < 15, `patrol took ${fast} min`);
+
+  const other = demoWorld().w;
+  other.rules.injuries = false;
+  const s2 = hurtSomeone(other);
+  assert.equal(other.patrol.units.length, 0);
+  runUntil(other, other.minutes + AMBULANCE_MINUTES + 5);
+  assert.ok(!other.skiers.has(s2.id));
+  assert.ok(other.stats.responseSum >= AMBULANCE_MINUTES - 1);
+  assert.ok(s2.mood < s.mood, 'waiting longer leaves them unhappier');
+});
+
+test('a patrol hut at the top of a lift gets help to the mountain sooner', () => {
+  const time = (hut) => {
+    const { w, lift } = demoWorld();
+    w.rules.injuries = false;
+    w.cash = 1e6;
+    hire(w, 'patrol');
+    if (hut) assert.ok(buyUpgrade(w, { kind: 'lift', id: lift.id }, 'lift:hut').ok);
+    assert.equal(w.patrol.units[0].post.kind, hut ? 'hut' : 'base');
+    hurtSomeone(w);
+    runUntil(w, w.minutes + 40);
+    return w.stats.responseSum;
+  };
+  assert.ok(time(true) < time(false));
+});
+
+test('after a big snowfall steep trails close until patrol or exploders clear them', () => {
+  const { w, trail } = demoWorld();
+  w.cash = 1e6;
+  trail.maxSlope = 36; // make it avalanche terrain
+  assert.ok(avalancheProne(w, trail));
+  hire(w, 'patrol');
+  runDay(w);
+  w.weather.tomorrow = { type: 'snow', snowfall: 40, temp: -8 };
+  w.nextDay();
+  assert.equal(trail.avy, 'closed');
+  assert.ok(trail.closed);
+  runUntil(w, 11 * 60);
+  assert.equal(trail.avy, null, 'patrol cleared it');
+  assert.ok(!trail.closed);
+  assert.ok(w.stats.avyCleared >= 1);
+
+  // With exploders, it opens at 8:30 without patrol.
+  w.research.done.add('avalanche');
+  assert.ok(buyUpgrade(w, { kind: 'trail', id: trail.id }, 'trail:exploders').ok);
+  fire(w, 'patrol');
+  runDay(w);
+  w.weather.tomorrow = { type: 'snow', snowfall: 40, temp: -8 };
+  w.nextDay();
+  assert.equal(trail.avy, 'closed');
+  runUntil(w, EXPLODERS_AT + 1);
+  assert.equal(trail.avy, null);
+});
+
+test('opening a trail without control risks a slide that hurts reputation', () => {
+  const { w, trail } = demoWorld();
+  trail.maxSlope = 36;
+  runDay(w);
+  w.weather.tomorrow = { type: 'snow', snowfall: 40, temp: -8 };
+  w.nextDay();
+  assert.ok(openUncontrolled(w, trail).ok);
+  assert.ok(!trail.closed, 'open, at your own risk');
+  runUntil(w, 12 * 60);
+  slide(w, trail);
+  assert.equal(trail.avy, 'slid');
+  assert.ok(trail.closed);
+  const before = w.reputation;
+  runDay(w);
+  assert.ok(w.reputation < before + 0.2);
+  assert.equal(w.stats.slides, 1);
+});
+
+test('night skiing: lit lifts and trails run into the evening for night-ticket guests', () => {
+  const { w, lift, trail } = demoWorld();
+  w.cash = 1e6;
+  w.research.done.add('lighting');
+  for (const [kind, id] of [['lift', lift.id], ['trail', trail.id]]) {
+    assert.ok(buyUpgrade(w, { kind, id }, `${kind}:lights`).ok);
+  }
+  w.night.on = true;
+  runDay(w);
+  w.nextDay();
+  assert.ok(w.nightToday);
+  const cash = w.cash;
+  runUntil(w, 18 * 60);
+  assert.equal(w.phase, 'running', 'the day carries on past 4 PM');
+  assert.ok(w.liftOpen(lift));
+  assert.ok([...w.skiers.values()].some((s) => s.night && (s.state === 'skiing' || s.state === 'riding' || s.state === 'queue')));
+  runDay(w);
+  assert.ok(w.minutes >= NIGHT_CLOSE, 'the evening ends after the lights go off');
+  assert.ok(w.stats.nightVisitors > 0);
+  assert.ok(w.lastSummary.finance.ledger.lights > 0, 'the lights cost power');
+  assert.ok(cash > 0);
+});
+
+test('unlit trails close at dusk on a night-skiing day', () => {
+  const { w, lift, trail } = demoWorld();
+  w.research.done.add('lighting');
+  w.cash = 1e6;
+  buyUpgrade(w, { kind: 'lift', id: lift.id }, 'lift:lights');
+  const pts = trail.path.map((p) => ({ x: p.x, z: p.z }));
+  const lit = w.addTrail(pts.map((p) => ({ x: p.x + 3, z: p.z - 3 }))).trail;
+  buyUpgrade(w, { kind: 'trail', id: lit.id }, 'trail:lights');
+  w.night.on = true;
+  runDay(w);
+  w.nextDay();
+  runUntil(w, 16 * 60 + 5);
+  assert.ok(trail.closed && trail.dark);
+  assert.ok(!lit.closed);
+});
+
+test('a game saved mid-rescue picks up where it left off', () => {
+  const { w, lift } = demoWorld();
+  w.rules.injuries = false;
+  w.cash = 1e6;
+  w.night.on = true;
+  hire(w, 'patrol');
+  buyUpgrade(w, { kind: 'lift', id: lift.id }, 'lift:hut');
+  const s = hurtSomeone(w);
+  for (let k = 0; k < 8; k++) w.update(0.25);
+  const back = loadWorld(saveToJson(w));
+  assert.equal(back.patrol.incidents.length, 1);
+  assert.equal(back.patrol.units.length, 1);
+  assert.ok(back.lifts.get(lift.id).hut);
+  assert.equal(back.night.on, true);
+  runUntil(back, back.minutes + 40);
+  assert.ok(!back.skiers.has(s.id));
+  assert.equal(back.stats.responseCount, 1);
+});

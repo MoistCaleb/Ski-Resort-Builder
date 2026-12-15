@@ -4,7 +4,7 @@ A cozy, low-poly isometric ski resort tycoon for mobile. See [DESIGN.md](DESIGN.
 
 ## Prototype
 
-What's in it so far (build steps 1 to 5 of the design, plus parking, buses and walking paths):
+What's in it so far (build steps 1 to 6 of the design, plus parking, buses and walking paths):
 
 - **Title screen and new-resort setup:** name your resort, pick one of six map types (classic peak, big mountain, gentle hills, long ridge, twin peaks, steep alpine) with a live preview, choose a map number, and set the rules: tycoon or free play (no money), starting cash, what happens when you go broke, upgrades earned or all unlocked, guest numbers, skier skill mix, injuries and day length
 - **Seasons:** each year is a 20-day ski winter (early December to April) and a 7-month summer.
@@ -46,6 +46,19 @@ What's in it so far (build steps 1 to 5 of the design, plus parking, buses and w
 - **Laying out the base:** a new resort starts by asking where the **ticket office** goes (anywhere flat in the shaded base area), then the **parking lot** (with a preview of the ground it grows into), then the **access road**. Tap points from the lot's gate across the valley floor; a tap near the map edge finishes the road there, and the bends are rounded off. Undo steps back, and **Use a suggested road** takes the game's own route when it fits. Roads can't climb steep ground or run through the lodge, the office, the lot or a lift station. Every guest stops at the office for a ticket before heading to the lifts. All three are fixed once placed.
 - **Walking paths:** town buildings only open once a path links their door (the ring in front) to the base area, to another path, or to a linked building's door. Pick **Walking path** in the Town picker and tap from point to point; each stretch shows its length and cost first. After you build something that isn't linked yet, the game drops you straight into path drawing. Guests walk along the paths, and unlinked inns and staff housing don't count. Paths can't cross buildings, the office or lift stations, and they're refunded when removed.
 - **Turn the camera:** the arrows on the right edge (or Q and E) swing the view 45° left or right of the main angle and back.
+- **Ski patrol:** hire patrollers ($120 a day) in the Staff tab. They wait at a post and race to injured guests, treat them for a few minutes, then take them down to the first-aid post by toboggan.
+  - The patrol's base post is a red hut beside the lodge. Add a **patrol hut** to any lift's top station ($4,000, from the lift's card) and a patroller stands by up there: help reaches guests high on the mountain in a few minutes instead of ten or more. Patrollers fill the highest huts first, then the base.
+  - How an injured guest feels depends on how long they waited. With nobody on patrol, an ambulance comes up from the valley in 40 minutes, and the guest leaves miserable. The day wrap-up shows the average response time.
+  - The Staff tab suggests one patroller per two lifts, plus one if you have avalanche terrain.
+- **Avalanche control:** trails with a pitch of 28° or more, reaching above a quarter of the summit's height, are avalanche terrain (the trail card says so). After 12 cm or more of new snow overnight they start the day closed.
+  - From 8 AM patrollers head up and clear them one at a time (about half an hour each), then reopen them, often to fresh powder. A patroller on avalanche work can't answer an injury, so a big snowfall stretches a small team. On the trail card you can put a trail **first in line**.
+  - Research **Avalanche control systems** to install **remote exploders** on a trail: they clear it at 8:30 AM on their own.
+  - Or **open it without control**: guests can ski it at once, but it may slide while they're on it. A slide catches whoever is on the trail, closes it for the day and knocks your reputation.
+  - Gentle hills have almost no avalanche terrain; steep alpine maps have plenty.
+- **Night skiing:** research **Night lighting**, then put lights on lifts and trails from their cards. Turn night skiing on in the Money tab, where you also set the **night ticket** (about 55% of a fair day ticket is fair).
+  - On night-skiing days the lit lifts and trails stay open until 8:30 PM. The unlit ones close at 4 PM as usual.
+  - Evening guests arrive from about 3:45 PM on night tickets, and about 30% of day guests stay on. More lit trails (up to 3) draw more evening guests.
+  - Every lit lift and trail draws power on those evenings. The sky darkens, the lamps come on and the lit runs glow.
 - **Rename anything:** the resort, every lift, trail, the lodge, town buildings, staff and any skier (the pencil on each card)
 - `?seed=123&map=alps` in the URL skips the title screen and opens that mountain directly
 - **Lifts:** tap the bottom station, then the top
@@ -73,6 +86,6 @@ npm run build    # static build in dist/
 
 ## Code layout
 
-- `src/sim/` is the simulation: terrain, lifts, trails, skiers and the clock. `save.js` turns a world into JSON and back (the terrain is regenerated from the map number). `seasons.js` is the calendar; `weather.js` is the weather, snowpack, trail surfaces and snowmaking; `staff.js` is hiring, housing and the daily rota; `town.js` is the town buildings and where they can go; `transport.js` is the parking lot and bus lines; `site.js` is where the ticket office, lot and access road can go; `paths.js` is walking paths and which buildings they link up. `economy.js` holds every tunable price and unlock; `business.js` runs the money, upgrades, research, milestones and loan. Plain logic with no rendering code, so it can be carried over to Godot later.
+- `src/sim/` is the simulation: terrain, lifts, trails, skiers and the clock. `save.js` turns a world into JSON and back (the terrain is regenerated from the map number). `seasons.js` is the calendar; `weather.js` is the weather, snowpack, trail surfaces and snowmaking; `staff.js` is hiring, housing and the daily rota; `town.js` is the town buildings and where they can go; `transport.js` is the parking lot and bus lines; `site.js` is where the ticket office, lot and access road can go; `paths.js` is walking paths and which buildings they link up; `patrol.js` is the ski patrol and avalanche control; `night.js` is night skiing. `economy.js` holds every tunable price and unlock; `business.js` runs the money, upgrades, research, milestones and loan. Plain logic with no rendering code, so it can be carried over to Godot later.
 - `src/render/` is the Three.js view, which reads the simulation state each frame.
 - `src/input/` handles touch and mouse gestures, and `src/ui/` the on-screen interface.

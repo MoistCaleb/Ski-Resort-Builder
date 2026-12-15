@@ -122,10 +122,25 @@ export function fromUV(u, v) {
  * The access road's centerline, as points: from the front of the parking lot out to
  * the valley corner of the map, with a gentle S-bend so it reads as a road.
  */
+/** Where the road leaves the lot, and a short straight run out of the gate toward the valley. */
+export function roadGate(terrain) {
+  const c = toUV(terrain.base.parking.x, terrain.base.parking.z);
+  return [fromUV(c.u + 6, c.v), fromUV(c.u + 10, c.v)];
+}
+
+/**
+ * The access road's centerline, from the lot out to the edge of the map. The player lays
+ * it out as a few waypoints (terrain.base.road, ending on the map edge) and it's smoothed
+ * into a gentle curve; worlds without one get a suggested road to the near corner.
+ */
 export function roadPoints(terrain) {
-  const P = terrain.base.parking;
-  const c = toUV(P.x, P.z);
-  const a = fromUV(c.u + 6, c.v);
+  if (terrain.base.road?.length) return smoothRoad([...roadGate(terrain), ...terrain.base.road]);
+  return autoRoad(terrain);
+}
+
+/** The road the game suggests: out of the gate and off to the near corner, with a bend. */
+export function autoRoad(terrain) {
+  const a = roadGate(terrain)[0];
   const b = { x: terrain.size - 0.5, z: terrain.size - 0.5 };
   const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
   // Perpendicular to the way out, for the bend.
@@ -139,6 +154,42 @@ export function roadPoints(terrain) {
     pts.push({ x: a.x + (b.x - a.x) * t + nx * wiggle, z: a.z + (b.z - a.z) * t + nz * wiggle });
   }
   return pts;
+}
+
+/** Round off the corners of a waypoint line (Chaikin), then space the points about 2.8 apart. */
+export function smoothRoad(pts) {
+  let line = pts.map((p) => ({ x: p.x, z: p.z }));
+  for (let pass = 0; pass < 3; pass++) {
+    if (line.length < 3) break;
+    const next = [line[0]];
+    for (let i = 0; i < line.length - 1; i++) {
+      const a = line[i];
+      const b = line[i + 1];
+      // Keep the straight run out of the gate straight.
+      if (i > 0) next.push({ x: a.x * 0.75 + b.x * 0.25, z: a.z * 0.75 + b.z * 0.25 });
+      if (i < line.length - 2) next.push({ x: a.x * 0.25 + b.x * 0.75, z: a.z * 0.25 + b.z * 0.75 });
+    }
+    next.push(line[line.length - 1]);
+    line = next;
+  }
+  const out = [line[0]];
+  let carry = 0;
+  for (let i = 1; i < line.length; i++) {
+    const a = line[i - 1];
+    const b = line[i];
+    const len = Math.hypot(b.x - a.x, b.z - a.z);
+    let d = 2.8 - carry;
+    while (d < len) {
+      out.push({ x: a.x + ((b.x - a.x) * d) / len, z: a.z + ((b.z - a.z) * d) / len });
+      d += 2.8;
+    }
+    carry = len - (d - 2.8);
+  }
+  const end = line[line.length - 1];
+  const last = out[out.length - 1];
+  if (Math.hypot(end.x - last.x, end.z - last.z) < 1) out[out.length - 1] = end;
+  else out.push(end);
+  return out;
 }
 
 export function distToPolyline(pts, x, z) {

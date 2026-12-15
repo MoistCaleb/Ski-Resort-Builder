@@ -44,8 +44,8 @@ import {
 } from './seasons.js';
 import { cleanName, normalizeRules } from './rules.js';
 import { assignStaff, initStaff, staffDayEnd } from './staff.js';
-import { BUILDINGS, checkSpot, openBuildings, treeUnderBuilding } from './town.js';
-import { defaultOffice, officeRect, planOffice, planParking } from './site.js';
+import { BUILDINGS, checkSpot, distToPolyline, openBuildings, roadPoints, treeUnderBuilding } from './town.js';
+import { checkRoad, defaultOffice, officeRect, planOffice, planParking, planRoadLeg, suggestedRoad } from './site.js';
 import { planPath, refreshPaths } from './paths.js';
 import { BUS_LINES, BUS_ORDER, busArrivals, busDemand, busRiders, busRunning, inRect, lotRect, parkingCapacity } from './transport.js';
 import {
@@ -695,17 +695,44 @@ export class World {
     return planParking(this, p);
   }
 
-  /** Put the parking lot down (setup step two); the road follows it. */
+  /** Put the parking lot down (setup step two); the road out comes next. */
   placeParking(p) {
     const plan = planParking(this, p);
     if (!plan.ok) return plan;
     this.terrain.base.parking = { x: plan.x, z: plan.z, y: plan.y };
-    this.terrain._busRoad = null;
-    this._road = null;
-    this.setup = null;
-    refreshPaths(this);
+    this.terrain.base.road = null;
+    this._roadChanged();
+    if (this.setup) this.setup.step = 'road';
+    else refreshPaths(this);
     this.revision += 1;
     return plan;
+  }
+
+  /** The next stretch of the access road, after the waypoints `pts` laid so far. */
+  planRoad(pts, p) {
+    return planRoadLeg(this, pts, p);
+  }
+
+  /**
+   * Lay the access road (setup step three): waypoints from the lot's gate out to the
+   * map edge, or null for the road the game suggests. That finishes the base.
+   */
+  placeRoad(pts) {
+    const check = pts ? checkRoad(this, pts) : suggestedRoad(this);
+    if (!check.ok) return check;
+    const r3 = (v) => Math.round(v * 1000) / 1000;
+    this.terrain.base.road = pts ? pts.map((p) => ({ x: r3(p.x), z: r3(p.z) })) : null;
+    this.setup = null;
+    this._roadChanged();
+    refreshPaths(this);
+    this.revision += 1;
+    return { ok: true, road: check.road };
+  }
+
+  _roadChanged() {
+    this.terrain._busRoad = null;
+    this._road = null;
+    this._restoreTrees();
   }
 
   // ---------------------------------------------------------------- paths
@@ -1400,6 +1427,12 @@ export class World {
     }
     const lodge = this.terrain.base.lodge;
     if (Math.hypot(tree.x - lodge.x, tree.z - lodge.z) < 14) return true;
+    // The access road clears a strip through the trees (once it's been laid).
+    if (!this.setup) {
+      const road = this._road || (this._road = roadPoints(this.terrain));
+      const rb = this._roadBounds?.road === road ? this._roadBounds : (this._roadBounds = { road, ...boundsOf(road) });
+      if (tree.x > rb.minX - 4 && tree.x < rb.maxX + 4 && tree.z > rb.minZ - 4 && tree.z < rb.maxZ + 4 && distToPolyline(road, tree.x, tree.z) < 3.4) return true;
+    }
     return treeUnderBuilding(this, tree);
   }
 

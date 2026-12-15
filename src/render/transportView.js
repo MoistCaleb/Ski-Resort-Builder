@@ -240,7 +240,7 @@ export class TransportView {
     const w = this.world;
     const tier = w.parking?.tier || 0;
     const P = w.terrain.base.parking;
-    const placeKey = `${P.x.toFixed(2)},${P.z.toFixed(2)}`;
+    const placeKey = `${P.x.toFixed(2)},${P.z.toFixed(2)}:${JSON.stringify(w.terrain.base.road || null)}`;
     if (tier !== this.tier || placeKey !== this.placeKey) {
       if (placeKey !== this.placeKey) {
         this.placeKey = placeKey;
@@ -262,7 +262,7 @@ export class TransportView {
     }
     // During setup the lot and road appear once they're placed.
     const placed = !w.setup;
-    this.lot.visible = placed;
+    this.lot.visible = placed || w.setup.step === 'road';
     this.road.visible = placed;
     this._syncBuses();
     this.fillTimer -= dt;

@@ -747,7 +747,7 @@ test('staff and town survive a save; old saves get a crew', () => {
 
 // ---------------------------------------------------------------- parking and buses
 
-import { doorOf } from '../src/sim/town.js';
+import { doorOf, roadPoints } from '../src/sim/town.js';
 import { connectBuilding, inHub, pathAt, suggestRoute } from '../src/sim/paths.js';
 import { PARKING_TIERS, busPose, busStop, lotRect, lotReserve, parkingCapacity } from '../src/sim/transport.js';
 import { buyBusLine } from '../src/sim/business.js';
@@ -883,7 +883,7 @@ test('guests walk the path to a building and back', () => {
   assert.ok(onPath / visits > 0.9, `walked on the path (${onPath}/${visits})`);
 });
 
-test('a new game places the ticket office, then the parking lot; both are saved', () => {
+test('a new game places the ticket office, then the parking lot, then the road; all are saved', () => {
   const w = new World(4, { setup: true });
   assert.equal(w.setup.step, 'office');
   const lodge = w.terrain.base.lodge;
@@ -896,10 +896,31 @@ test('a new game places the ticket office, then the parking lot; both are saved'
   const P = w.terrain.base.parking;
   const spot = { x: P.x + 3, z: P.z - 3 };
   assert.ok(w.placeParking(spot).ok, w.planParking(spot).error);
+  assert.equal(w.setup.step, 'road');
+  // Lay the road by hand: away down the valley, then across to the side edge.
+  const S = w.terrain.size;
+  const pts = [];
+  const gate = w.terrain.base.parking;
+  const legs = [
+    { x: gate.x + 22, z: gate.z + 22 },
+    { x: S - 2, z: gate.z + 30 },
+  ];
+  assert.equal(w.planRoad(pts, { x: 40, z: 40 }).ok, false, 'not up the mountain');
+  for (const p of legs) {
+    const plan = w.planRoad(pts, p);
+    assert.ok(plan.ok, plan.error);
+    pts.push(plan.b);
+  }
+  assert.equal(w.planRoad(pts.slice(0, 1), legs[1]).done, true, 'a tap by the edge finishes the road');
+  assert.ok(w.placeRoad(pts).ok);
   assert.equal(w.setup, null);
+  const road = roadPoints(w.terrain);
+  const end = road[road.length - 1];
+  assert.ok(Math.abs(end.x - (S - 0.5)) < 0.01, 'the road runs out on the edge');
   const back = loadWorld(saveToJson(w));
   assert.equal(Math.round(back.terrain.base.parking.x), Math.round(w.terrain.base.parking.x));
   assert.equal(Math.round(back.terrain.base.office.z), Math.round(w.terrain.base.office.z));
+  assert.deepEqual(roadPoints(back.terrain).at(-1), end);
   // Guests stop at the ticket office on the way in.
   w.addLift({ x: 128, z: 128 }, { x: 60, z: 60 });
   w.speed = 1;

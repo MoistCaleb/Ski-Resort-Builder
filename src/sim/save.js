@@ -59,7 +59,7 @@ export function serializeWorld(world) {
       research: { done: [...world.research.done], active: world.research.active },
       milestones: [...world.milestones],
       lodge: world.lodge,
-      site: { office: world.terrain.base.office, parking: world.terrain.base.parking, setup: world.setup || null, officeName: world.officeName || '' },
+      site: { office: world.terrain.base.office, parking: world.terrain.base.parking, road: world.terrain.base.road || null, setup: world.setup || null, officeName: world.officeName || '' },
       parking: world.parking,
       buses: world.buses,
       totals: world.totals,
@@ -122,6 +122,9 @@ export function loadWorld(data) {
   if (s.site) {
     if (s.site.office) world.terrain.base.office = { ...s.site.office };
     if (s.site.parking) world.terrain.base.parking = { ...s.site.parking };
+    world.terrain.base.road = s.site.road ? s.site.road.map((p) => ({ ...p })) : null;
+    world._road = null;
+    world.terrain._busRoad = null;
     world.setup = s.site.setup || null;
     world.officeName = s.site.officeName || '';
   }

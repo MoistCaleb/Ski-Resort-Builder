@@ -127,7 +127,60 @@ export class Overlays {
       return new THREE.Vector3(p.x, t.heightAt(p.x, p.z) + 0.4, p.z);
     });
     this._dash(corners);
-    if (plan.ok && plan.road) this._dash(plan.road.map((p) => new THREE.Vector3(p.x, t.heightAt(p.x, p.z) + 0.4, p.z)));
+    // The gate: where the road will leave the lot.
+    if (plan.ok && plan.gate) this.group.add(this._ribbon(plan.gate, 3.6, '#ffffff', 0.7));
+  }
+
+  /**
+   * Setup: the road laid so far (smoothed, as it will be built), a ring at each tap,
+   * and the stretch to the latest tap, red when it can't go there.
+   */
+  showRoad(line, taps, leg = null) {
+    this.clear();
+    if (line.length >= 2) this.group.add(this._ribbon(line, 3.6, taps.length ? '#7d7f8a' : '#ffffff', taps.length ? 0.9 : 0.75));
+    for (const p of taps) this.group.add(this._ring(p.x, p.z, '#ffffff', 1.6));
+    if (leg) {
+      this.group.add(this._ribbon([leg.a, leg.b], 3.6, leg.ok ? '#3fbf6a' : '#e5484d', 0.75));
+      this.group.add(this._ring(leg.b.x, leg.b.z, leg.ok ? '#ffffff' : '#e5484d', 1.6));
+    }
+  }
+
+  /** A flat band of the given width along a polyline, drawn over the ground. */
+  _ribbon(pts, width, color, opacity) {
+    const t = this.world.terrain;
+    const dense = [];
+    for (let i = 0; i < pts.length; i++) {
+      if (i === 0) {
+        dense.push(pts[0]);
+        continue;
+      }
+      const a = pts[i - 1];
+      const b = pts[i];
+      const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 1.5));
+      for (let k = 1; k <= n; k++) dense.push({ x: a.x + ((b.x - a.x) * k) / n, z: a.z + ((b.z - a.z) * k) / n });
+    }
+    const half = width / 2;
+    const at = (i, s) => {
+      const a = dense[Math.max(0, i - 1)];
+      const b = dense[Math.min(dense.length - 1, i + 1)];
+      const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      const x = dense[i].x + ((b.z - a.z) / len) * half * s;
+      const z = dense[i].z - ((b.x - a.x) / len) * half * s;
+      return [x, t.heightAt(x, z) + 0.3, z];
+    };
+    const pos = [];
+    for (let i = 0; i < dense.length - 1; i++) {
+      const A = at(i, -1);
+      const B = at(i, 1);
+      const C = at(i + 1, 1);
+      const D = at(i + 1, -1);
+      pos.push(...A, ...B, ...C, ...A, ...C, ...D);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: false, side: THREE.DoubleSide }));
+    mesh.renderOrder = 21;
+    return mesh;
   }
 
   /** Path drawing: the start ring, and the stretch to the next tap. */

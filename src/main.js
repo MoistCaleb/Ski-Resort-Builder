@@ -52,9 +52,9 @@ import { NetworkView } from './render/networkView.js';
 import { TownView } from './render/townView.js';
 import { TransportView } from './render/transportView.js';
 import { PATH_COST, pathAt, snapPathPoint } from './sim/paths.js';
-import { officeRect } from './sim/site.js';
+import { officeRect, roadEdge, suggestedRoad } from './sim/site.js';
 import { BUS_LINES, BUS_ORDER, GUESTS_PER_CAR, PARKING_TIERS, busStop, lotRect, parkingCapacity } from './sim/transport.js';
-import { BUILDINGS, BUILDING_ORDER, LODGE_STAFF, toUV } from './sim/town.js';
+import { BUILDINGS, BUILDING_ORDER, LODGE_STAFF, fromUV, roadGate, smoothRoad, toUV } from './sim/town.js';
 import { FREE_STAFF, QUIT_DAYS, ROLES, UNHOUSED_EFFORT, ROLE_ORDER, dailyWages, fire, hire, housedIds, housingReport, staffNeeds, staffOf } from './sim/staff.js';
 import { SkiersView } from './render/skiersView.js';
 import { Overlays } from './render/overlays.js';
@@ -335,14 +335,18 @@ class Game {
     const w = this.world;
     const L = w.terrain.base.lodge;
     this.view.target.set(L.x + 6, L.y, L.z + 6);
-    this.view.setZoom(2.1 * (w.terrain.size / 160));
+    // Phones are narrow, so come in closer there to keep the base readable.
+    const narrow = window.innerWidth < 600;
+    this.view.setZoom(2.1 * (w.terrain.size / 160) * (narrow ? 1.7 : 1));
     this.setMode('setup');
+    if (w.setup.step === 'road') this.startRoad();
   }
 
   setupTap(sx, sy) {
     const w = this.world;
     const p = this.groundAt(sx, sy);
     if (!p || !w.setup) return;
+    if (w.setup.step === 'road') return this.roadTap(p);
     const office = w.setup.step === 'office';
     const plan = office ? w.planOffice(p) : w.planParking(p);
     if (office) this.overlays.showOffice(plan);
@@ -353,7 +357,7 @@ class Game {
     }
     const body = office
       ? `<h2>Ticket office here?</h2><div class="sub">Guests walk here from the parking lot and the bus stop to buy their tickets, then head for the lifts. Close to the lifts is best.</div>`
-      : `<h2>Parking lot here?</h2><div class="sub">Room for ${PARKING_TIERS[0].spaces} cars to start. The dashed outline is the ground it grows into when you expand it, and the road runs out to the valley.</div>`;
+      : `<h2>Parking lot here?</h2><div class="sub">Room for ${PARKING_TIERS[0].spaces} cars to start. The dashed outline is the ground it grows into when you expand it. The road in leaves from the white gate on the valley side; you’ll lay it out next.</div>`;
     this.hud.showCard(body, [
       { label: 'Move it', kind: 'ghost', onClick: () => this.hud.hideCard() },
       {
@@ -365,7 +369,8 @@ class Game {
           this.overlays.clear();
           this.hud.hideCard();
           if (w.setup) {
-            this.hud.toast('Ticket office placed.', 'good');
+            this.hud.toast(office ? 'Ticket office placed.' : 'Parking lot placed.', 'good');
+            if (w.setup.step === 'road') this.startRoad();
             this.updateHint();
           } else {
             this.setMode('explore');
@@ -374,6 +379,63 @@ class Game {
         },
       },
     ]);
+  }
+
+  /** Setup step three: lay the road from the lot's gate out to the edge of the map. */
+  startRoad() {
+    this.roadPts = [];
+    this.roadSuggest = suggestedRoad(this.world);
+    this.drawRoad();
+    // Look out over the valley, where the road will go.
+    const w = this.world;
+    const g = roadGate(w.terrain)[1];
+    const c = toUV(g.x, g.z);
+    const ahead = fromUV(c.u + 18, c.v);
+    this.view.target.set(ahead.x, w.terrain.heightAt(ahead.x, ahead.z), ahead.z);
+    if (window.innerWidth >= 600) this.view.setZoom(this.view.zoom * 0.75);
+  }
+
+  drawRoad(leg = null) {
+    const w = this.world;
+    const line = [...roadGate(w.terrain), ...this.roadPts];
+    this.overlays.showRoad(line.length > 2 ? smoothRoad(line) : line, this.roadPts, leg);
+  }
+
+  roadTap(p) {
+    const w = this.world;
+    this.roadPts ||= [];
+    const plan = w.planRoad(this.roadPts, p);
+    if (!plan.ok) {
+      this.drawRoad(plan);
+      this.hud.toast(plan.error, 'error', 3200);
+      return;
+    }
+    this.roadPts.push({ x: plan.b.x, z: plan.b.z });
+    this.drawRoad();
+    this.updateHint();
+    if (!plan.done) return;
+    this.hud.showCard(`<h2>Road in here?</h2><div class="sub">Cars and buses come in along this road from the edge of the map. It can’t be moved later, and town buildings keep clear of it.</div>`, [
+      { label: 'Undo', kind: 'ghost', onClick: () => this.roadUndo() },
+      { label: 'Build the road', kind: 'primary', onClick: () => this.finishRoad(this.roadPts) },
+    ]);
+  }
+
+  roadUndo() {
+    this.hud.hideCard();
+    this.roadPts?.pop();
+    this.drawRoad();
+    this.updateHint();
+  }
+
+  finishRoad(pts) {
+    const w = this.world;
+    const res = w.placeRoad(pts);
+    if (!res.ok) return this.hud.toast(res.error, 'error', 3200);
+    this.roadPts = null;
+    this.overlays.clear();
+    this.hud.hideCard();
+    this.setMode('explore');
+    this.hud.toast('Your base is ready! Next: build a lift.', 'good', 3600);
   }
 
   /** Snow, grass and trail colors for the time of year. Cheap to call every frame. */
@@ -446,9 +508,19 @@ class Game {
     let action = null;
     const paused = w.speed === 0 && w.phase === 'running' && !this.title?.open;
     if (this.mode === 'setup') {
-      text = w.setup?.step === 'office'
-        ? 'Welcome! First, tap the base area (shaded) to place your ticket office. Every guest buys a ticket there.'
-        : 'Now tap the base area to place the parking lot. Guests park there and walk to the ticket office.';
+      const step = w.setup?.step;
+      if (step === 'office') text = 'Welcome! First, tap the base area (shaded) to place your ticket office. Every guest buys a ticket there.';
+      else if (step === 'parking') text = 'Now tap the base area to place the parking lot. Guests park there and walk to the ticket office.';
+      else {
+        const done = this.roadPts?.length && roadEdge(w.terrain, this.roadPts[this.roadPts.length - 1]);
+        text = this.roadPts?.length
+          ? done ? 'The road reaches the edge of the map.' : 'Keep tapping to lay the road. Tap near the edge of the map to finish it there.'
+          : 'Last, lay the road in: tap points from the lot’s white gate across the flat valley floor to the edge of the map.';
+        action = [];
+        if (this.roadPts?.length) action.push({ label: 'Undo', act: 'road-undo' });
+        if (done) action.push({ label: 'Build the road', act: 'road-done', kind: 'primary' });
+        else if (this.roadSuggest?.ok && !this.roadPts?.length) action.push({ label: 'Use a suggested road', act: 'road-auto' });
+      }
     } else if (this.mode === 'explore' && paused && w.lifts.size > 0) {
       text = w.inSummer
         ? 'Paused for summer. Plan your projects, then start the clock.'
@@ -1184,6 +1256,16 @@ class Game {
       this.placing = 'path';
       this.hud.hideCard();
       this.updateHint();
+      return;
+    }
+    if (act === 'road-undo') return this.roadUndo();
+    if (act === 'road-done') return this.finishRoad(this.roadPts);
+    if (act === 'road-auto') {
+      this.overlays.showRoad(this.roadSuggest.road, []);
+      this.hud.showCard(`<h2>Use this road?</h2><div class="sub">The road the surveyors suggest, out to the nearest corner of the map. It can’t be moved later.</div>`, [
+        { label: 'Draw my own', kind: 'ghost', onClick: () => { this.hud.hideCard(); this.drawRoad(); } },
+        { label: 'Build the road', kind: 'primary', onClick: () => this.finishRoad(null) },
+      ]);
       return;
     }
     if (act === 'path-done') {

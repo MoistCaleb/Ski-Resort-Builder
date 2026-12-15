@@ -129,15 +129,21 @@ export class Hud {
   }
 
   /** action: optional {label, act} for a button under the text. */
+  /** action: one {label, act}, or a list of them shown side by side. */
   setHint(text, action = null) {
-    const key = `${text}|${action?.label || ''}`;
+    const actions = Array.isArray(action) ? action : action ? [action] : [];
+    const key = `${text}|${actions.map((a) => a.label).join('|')}`;
     if (key === this._hintKey) return;
     this._hintKey = key;
     this.hint.textContent = text || '';
-    if (action) {
-      const b = el('button', 'btn hint-btn', esc(action.label));
-      b.dataset.act = action.act;
-      this.hint.append(b);
+    if (actions.length) {
+      const row = el('div', 'hint-acts');
+      for (const a of actions) {
+        const b = el('button', `btn hint-btn${a.kind ? ` ${a.kind}` : ''}`, esc(a.label));
+        b.dataset.act = a.act;
+        row.append(b);
+      }
+      this.hint.append(row);
     }
     this.hint.classList.toggle('hidden', !text);
   }

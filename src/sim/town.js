@@ -34,7 +34,7 @@ export const BUILDINGS = {
     upkeep: 60,
     staff: 1,
     spend: 25,
-    blurb: 'Beginners rent their gear here: $25 each, and a happier first run.',
+    blurb: 'Beginners rent their gear here (about $25 a day) and have a happier first run.',
   },
   school: {
     name: 'Ski school',
@@ -44,7 +44,7 @@ export const BUILDINGS = {
     cost: 14000,
     upkeep: 90,
     spend: 60,
-    blurb: 'Lessons: beginners pay $60 and get better much faster. Hire instructors to teach.',
+    blurb: 'Lessons (about $60): beginners get better much faster. Hire instructors to teach.',
   },
   cafe: {
     name: 'Café',
@@ -67,7 +67,7 @@ export const BUILDINGS = {
     upkeep: 80,
     staff: 1,
     spend: 18,
-    blurb: 'Guests unwind after skiing: they spend $18 and leave happier.',
+    blurb: 'Guests unwind after skiing (about $18 each) and leave happier.',
   },
   rink: {
     name: 'Ice rink',
@@ -94,7 +94,7 @@ export const BUILDINGS = {
     spend: 90,
     milestone: 'guests_100',
     summerOnly: true,
-    blurb: '16 rooms. Overnight guests pay $90 a night on top of their ski day, and stay in summer too.',
+    blurb: '16 rooms at about $90 a night, on top of the ski day. Guests stay in summer too.',
   },
 };
 
@@ -241,7 +241,7 @@ export function snapSpot(x, z) {
  * Can a building of `type` go at (x, z)? Returns {ok, error?, x, z, trees}.
  * `world` gives the terrain, other buildings, lifts and trails.
  */
-export function checkSpot(world, type, x, z) {
+export function checkSpot(world, type, x, z, ignoreId = null) {
   const t = world.terrain;
   const spot = snapSpot(x, z);
   const b = { type, ...spot };
@@ -259,6 +259,7 @@ export function checkSpot(world, type, x, z) {
     if (distToPolyline(road, p.x, p.z) < ROAD_CLEAR) return { ok: false, ...spot, error: 'Keep the road clear: build beside it.' };
   }
   for (const other of world.town.values()) {
+    if (other.id === ignoreId) continue;
     if (overlaps(footprint(other, GAP / 2), footprint(b, GAP / 2))) return { ok: false, ...spot, error: `Too close to ${other.name}.` };
   }
   const grown = footprint(b, 2);
@@ -273,6 +274,12 @@ export function checkSpot(world, type, x, z) {
   const clear = footprint(b, 1);
   for (const tree of t.trees) if (!tree.cleared && inside(clear, tree.x, tree.z)) trees++;
   return { ok: true, ...spot, y: t.heightAt(spot.x, spot.z), trees };
+}
+
+/** Moving a building costs a quarter of building it new. */
+export function moveFee(world, b) {
+  if (!world.rules?.money) return 0;
+  return Math.max(500, Math.round((BUILDINGS[b.type].cost * 0.25) / 100) * 100);
 }
 
 /** Is this tree under a building? (Buildings clear the trees on their lot.) */

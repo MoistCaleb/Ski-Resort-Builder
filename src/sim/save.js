@@ -1,6 +1,7 @@
 // Saving and loading a whole game as plain JSON. The terrain isn't stored: it is
 // regenerated from the map number and type, which always gives the same mountain.
 
+import { loadPrices } from './prices.js';
 import { World } from './world.js';
 import { Rng } from './rng.js';
 import { assignStaff, staffForOldSave } from './staff.js';
@@ -64,6 +65,7 @@ export function serializeWorld(world) {
       buses: world.buses,
       patrol: world.patrol,
       night: world.night,
+      prices: world.prices,
       nightToday: !!world.nightToday,
       avyMorning: world.avyMorning || null,
       totals: world.totals,
@@ -179,6 +181,7 @@ export function loadWorld(data) {
   world.buses = s.buses ? JSON.parse(JSON.stringify(s.buses)) : {};
   if (s.patrol) world.patrol = JSON.parse(JSON.stringify(s.patrol));
   if (s.night) world.night = { ...world.night, ...s.night };
+  loadPrices(world, s.prices);
   world.nightToday = !!s.nightToday;
   world.nightClose = 20 * 60 + 30;
   world.avyMorning = s.avyMorning || null;

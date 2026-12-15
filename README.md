@@ -55,7 +55,7 @@ What's in it so far (build steps 1 to 6 of the design, plus parking, buses and w
   - Research **Avalanche control systems** to install **remote exploders** on a trail: they clear it at 8:30 AM on their own.
   - Or **open it without control**: guests can ski it at once, but it may slide while they're on it. A slide catches whoever is on the trail, closes it for the day and knocks your reputation.
   - Gentle hills have almost no avalanche terrain; steep alpine maps have plenty.
-- **Night skiing:** research **Night lighting**, then put lights on lifts and trails from their cards. Turn night skiing on in the Money tab, where you also set the **night ticket** (about 55% of a fair day ticket is fair).
+- **Night skiing:** research **Night lighting**, then put lights on lifts and trails from their cards. Turn night skiing on in the Money tab, and set the **night ticket** in the Prices tab (about 55% of a fair day ticket is fair).
   - On night-skiing days the lit lifts and trails stay open until 8:30 PM. The unlit ones close at 4 PM as usual.
   - Evening guests arrive from about 3:45 PM on night tickets, and about 30% of day guests stay on. More lit trails (up to 3) draw more evening guests.
   - Every lit lift and trail draws power on those evenings. The sky darkens, the lamps come on and the lit runs glow.
@@ -69,11 +69,16 @@ What's in it so far (build steps 1 to 6 of the design, plus parking, buses and w
 - Tap a skier to see their skill, mood, energy and thoughts, and follow them around
 - Day cycle with pause and 1×/2×/3× speed, plus an end-of-day summary
 - **Money:** lifts and trails cost money to build; every guest buys a lift ticket and may buy lunch; lifts, the lodge and grooming have daily bills
+- **Prices for everything:** the resort panel's **Prices** tab sets the lift ticket, season pass, night ticket, lodge lunch, parking (per car; free to start) and the price at each kind of town building: café lunch, ski rental, lessons, après, skating and inn rooms. The building, lodge and parking cards have their own price steppers too.
+  - Each price has a **fair** value that rises with reputation (list price at 2.5 stars). Charge more and fewer guests buy, and those who do grumble; at double the fair price almost nobody buys. Charge less and a few more buy and leave happier. Fair is roughly where profit peaks, and the mood hit of overcharging costs reputation over time.
+  - Guests who find lunch too dear bring sandwiches (a small mood dip, counted in the day summary). Parking is paid once per car (about 2.5 guests); bus riders and inn guests skip it, and free parking draws a few more drivers. A lodge upgrade raises the lunch price in step with the bigger menu.
+- **Moving things while placing:** drag the green lot of a building you're placing to fine-tune it before you build. When drawing a walking path, drag out a stretch from the start ring, and drag either ring of a planned stretch to adjust it.
+- **Moving buildings:** a town building's card has **Move**: drag it (or tap) to a new spot and pay a quarter of its build cost plus any trees in the way. Guests inside head back to the base; you may need a new path to its new door.
 - **Reputation** (stars) follows how happy guests are when they leave. Together with your ticket price it sets how many guests come
 - **Upgrades per structure:** tap a lift, trail or the lodge. Lifts go double → quad → high-speed quad → gondola; trails can be groomed, widened, netted and regraded; the lodge grows from a warming hut to a grand lodge. Upgrades close the structure for the rest of the day
 - **Research** (one project at a time) and **milestones** unlock the top tiers
 - **Bankruptcy:** run out of money once and the bank rescues you with a loan; run out again and it's game over
-- Tap the cash at the top for finances, ticket price, research and goals
+- Tap the cash at the top for finances, prices, staff, the snow report, research and goals
 
 ## Run it
 
@@ -86,6 +91,6 @@ npm run build    # static build in dist/
 
 ## Code layout
 
-- `src/sim/` is the simulation: terrain, lifts, trails, skiers and the clock. `save.js` turns a world into JSON and back (the terrain is regenerated from the map number). `seasons.js` is the calendar; `weather.js` is the weather, snowpack, trail surfaces and snowmaking; `staff.js` is hiring, housing and the daily rota; `town.js` is the town buildings and where they can go; `transport.js` is the parking lot and bus lines; `site.js` is where the ticket office, lot and access road can go; `paths.js` is walking paths and which buildings they link up; `patrol.js` is the ski patrol and avalanche control; `night.js` is night skiing. `economy.js` holds every tunable price and unlock; `business.js` runs the money, upgrades, research, milestones and loan. Plain logic with no rendering code, so it can be carried over to Godot later.
+- `src/sim/` is the simulation: terrain, lifts, trails, skiers and the clock. `save.js` turns a world into JSON and back (the terrain is regenerated from the map number). `seasons.js` is the calendar; `weather.js` is the weather, snowpack, trail surfaces and snowmaking; `staff.js` is hiring, housing and the daily rota; `town.js` is the town buildings and where they can go; `transport.js` is the parking lot and bus lines; `site.js` is where the ticket office, lot and access road can go; `paths.js` is walking paths and which buildings they link up; `patrol.js` is the ski patrol and avalanche control; `night.js` is night skiing; `prices.js` is what guests pay for everything besides the ticket, and how they react. `economy.js` holds every tunable price and unlock; `business.js` runs the money, upgrades, research, milestones and loan. Plain logic with no rendering code, so it can be carried over to Godot later.
 - `src/render/` is the Three.js view, which reads the simulation state each frame.
 - `src/input/` handles touch and mouse gestures, and `src/ui/` the on-screen interface.

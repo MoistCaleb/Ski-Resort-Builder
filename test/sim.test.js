@@ -1109,3 +1109,95 @@ test('a game saved mid-rescue picks up where it left off', () => {
   assert.ok(!back.skiers.has(s.id));
   assert.equal(back.stats.responseCount, 1);
 });
+
+// ---------------------------------------------------------------- prices and moving
+
+import { buyFactor, fairOf, priceMood, stepPrice } from '../src/sim/prices.js';
+
+test('every price has a fair value; dear prices put guests off, cheap ones cheer them', () => {
+  const { w } = demoWorld();
+  for (const key of Object.keys(w.prices)) assert.ok(fairOf(w, key) > 0, key);
+  w.prices.bar = fairOf(w, 'bar');
+  assert.equal(buyFactor(w, 'bar'), 1);
+  assert.equal(priceMood(w, 'bar'), 0);
+  w.prices.bar = fairOf(w, 'bar') * 2;
+  assert.ok(buyFactor(w, 'bar') < 0.2);
+  assert.ok(priceMood(w, 'bar') < 0);
+  w.prices.bar = 0;
+  assert.ok(buyFactor(w, 'bar') > 1);
+  assert.ok(priceMood(w, 'bar') > 0);
+  assert.equal(stepPrice(w, 'bar', -5), 0, 'never below free');
+  // Free play: prices don't matter.
+  const free = new World(1, { rules: { money: false } });
+  free.prices.bar = 999;
+  assert.equal(buyFactor(free, 'bar'), 1);
+});
+
+test('lunch prices change how many guests buy it, and prices survive a save', () => {
+  const cheap = demoWorld().w;
+  const dear = demoWorld().w;
+  cheap.prices.lunch = 4;
+  dear.prices.lunch = 30;
+  runDay(cheap);
+  runDay(dear);
+  const lc = cheap.lastSummary?.stats?.lunches ?? cheap.stats.lunches;
+  const ld = dear.lastSummary?.stats?.lunches ?? dear.stats.lunches;
+  assert.ok(lc > ld, `cheap ${lc} vs dear ${ld}`);
+  assert.ok((dear.stats.skippedLunch || 0) > (cheap.stats.skippedLunch || 0));
+  dear.prices.parking = 12;
+  const back = loadWorld(saveToJson(dear));
+  assert.equal(back.prices.lunch, 30);
+  assert.equal(back.prices.parking, 12);
+});
+
+test('a parking fee is paid once per car', () => {
+  const { w } = demoWorld();
+  w.prices.parking = 10;
+  runDay(w);
+  const L = w.lastSummary.finance.ledger;
+  const cars = Math.ceil(w.stats.cars / 2.5);
+  assert.ok(L.parking > 0);
+  assert.equal(L.parking, cars * 10);
+});
+
+test('a lodge upgrade raises the lunch price with it', () => {
+  const { w } = demoWorld();
+  w.cash = 1e6;
+  w.prices.lunch = 10; // a little over the warming hut's 8
+  const res = buyUpgrade(w, { kind: 'lodge' }, upgradeOptions(w, { kind: 'lodge' })[0].id);
+  assert.ok(res.ok, res.error);
+  runDay(w);
+  w.nextDay();
+  assert.equal(w.lodge.tier, 1);
+  assert.equal(w.prices.lunch, 20);
+});
+
+test('a town building can be moved, for a fee', () => {
+  const { w } = demoWorld();
+  w.cash = 1e6;
+  const bar = w.addBuilding('bar', findSpot(w, 'bar')).building;
+  linkByPath(w, bar);
+  assert.equal(bar.connected, true);
+  const from = { x: bar.x, z: bar.z };
+  assert.equal(w.planMove(bar.id, from).ok, false, 'already there');
+  // Find somewhere else it fits.
+  let to = null;
+  for (let u = 0; u < 60 && !to; u += 2) {
+    for (let v = -50; v <= 50 && !to; v += 3) {
+      const d = w.terrain.size * 0.72 + u * Math.SQRT1_2;
+      const p = { x: d + v * Math.SQRT1_2, z: d - v * Math.SQRT1_2 };
+      if (Math.hypot(p.x - from.x, p.z - from.z) > 15 && w.planMove(bar.id, p).ok) to = p;
+    }
+  }
+  assert.ok(to, 'room to move it');
+  const cash = w.cash;
+  const plan = w.planMove(bar.id, to);
+  const res = w.moveBuilding(bar.id, to);
+  assert.ok(res.ok, res.error);
+  assert.equal(w.cash, cash - plan.cost);
+  assert.ok(plan.cost >= BUILDINGS.bar.cost * 0.25);
+  assert.ok(Math.hypot(bar.x - from.x, bar.z - from.z) > 10);
+  assert.equal(w.town.size, 1);
+  // A nearby building's spot no longer blocks itself.
+  assert.ok(checkSpot(w, 'bar', bar.x, bar.z, bar.id).ok);
+});

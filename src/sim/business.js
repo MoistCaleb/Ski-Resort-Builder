@@ -31,6 +31,7 @@ import { BUILDINGS } from './town.js';
 import { dailyWages } from './staff.js';
 import { BUS_LINES, PARKING_TIERS, busDailyCost, lotBlocker } from './transport.js';
 import { HUT_COST, avalancheProne, explodersCost } from './patrol.js';
+import { buyFactor, lodgeUpgraded, priceOf } from './prices.js';
 import { lightsCost, lightsNightCost, nightPowerCost } from './night.js';
 
 export function initEconomy(world) {
@@ -65,6 +66,7 @@ export function resetLedger(world) {
     town: 0,
     lessons: 0,
     lodging: 0,
+    parking: 0,
     loan: 0,
     refunds: 0,
     passes: 0,
@@ -454,6 +456,7 @@ function applyOvernight(world) {
     trail.closed = false;
   }
   if (world.lodge.pending != null) {
+    lodgeUpgraded(world, world.lodge.tier, world.lodge.pending);
     world.lodge.tier = world.lodge.pending;
     world.lodge.pending = null;
     world.notify(world.lodge.name ? `${world.lodge.name} reopens as a ${LODGE_TIERS[world.lodge.tier].name.toLowerCase()}!` : `Your ${LODGE_TIERS[world.lodge.tier].name.toLowerCase()} is open!`, 'good');
@@ -554,7 +557,7 @@ export function closeBooks(world) {
   }
 
   const L = world.ledger;
-  const earned = L.tickets + L.food + L.town + L.lessons + L.lodging;
+  const earned = L.tickets + L.food + L.town + L.lessons + L.lodging + (L.parking || 0);
   const running = L.upkeep + L.grooming + L.snowmaking + L.wages + L.townUpkeep + (L.buses || 0) + (L.lights || 0);
   const income = earned + L.refunds;
   const spending = L.building + L.upgrades + L.research + running + L.loan;
@@ -623,7 +626,9 @@ export function monthlyCosts(world) {
 export function summerLodging(world, i) {
   let rooms = 0;
   for (const b of world.town?.values() || []) if (b.type === 'inn') rooms += BUILDINGS.inn.rooms;
-  return Math.round(rooms * 6 * 0.5 * summerDemand(i) * (0.6 + 0.1 * world.reputation)) * 70;
+  // Summer rooms go for a little less than winter ones.
+  const rate = Math.round(priceOf(world, 'inn') * 0.78);
+  return Math.round(rooms * 6 * 0.5 * summerDemand(i) * (0.6 + 0.1 * world.reputation) * Math.min(1.25, buyFactor(world, 'inn'))) * rate;
 }
 
 /** Hikers, bikers and sightseers expected in summer month `i`. */

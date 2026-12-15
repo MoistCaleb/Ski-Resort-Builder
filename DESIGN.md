@@ -125,6 +125,7 @@ The valley below the mountain, competing for limited flat land and budget with p
 
 - Income: lift tickets, season passes, rentals, lessons, town businesses, lodging, summer activities.
 - Costs: construction, upgrades, research, staff wages, power and water, maintenance, upkeep, loan repayments.
+- **Every price** is set by the player: tickets, passes, lunch, parking, rentals, lessons, après, skating and rooms. Each has a fair value that rises with reputation; overcharging means fewer buyers and grumpier guests, undercharging buys goodwill.
 - **Ticket price** is set by the player. Guests judge it against the resort's reputation: overpriced tickets mean fewer visitors and grumpier ones, while a bargain draws crowds.
 - **Reputation** (stars) follows guest happiness over the last few days and drives how many guests come.
 - **Bankruptcy** ends the game, **with one rescue loan:**

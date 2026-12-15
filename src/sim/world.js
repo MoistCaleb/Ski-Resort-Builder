@@ -44,12 +44,13 @@ import {
 } from './seasons.js';
 import { cleanName, normalizeRules } from './rules.js';
 import { assignStaff, initStaff, staffDayEnd } from './staff.js';
-import { BUILDINGS, checkSpot, distToPolyline, openBuildings, roadPoints, treeUnderBuilding } from './town.js';
+import { BUILDINGS, checkSpot, doorOf, moveFee, distToPolyline, openBuildings, roadPoints, treeUnderBuilding } from './town.js';
 import { checkRoad, defaultOffice, officeRect, planOffice, planParking, planRoadLeg, suggestedRoad } from './site.js';
 import { planPath, refreshPaths } from './paths.js';
 import { initPatrol, patrolMorning, syncPatrol, updatePatrol } from './patrol.js';
+import { buyFactor, initPrices, parkingDemand, priceMood, priceOf, priceWord } from './prices.js';
 import { NIGHT_CLOSE, NIGHT_END, STAY_ON, closingFor, duskSwitch, initNight, liftRunning, nightDeal, nightDemand, nightMorning } from './night.js';
-import { BUS_LINES, BUS_ORDER, busArrivals, busDemand, busRiders, busRunning, inRect, lotRect, parkingCapacity } from './transport.js';
+import { BUS_LINES, BUS_ORDER, GUESTS_PER_CAR, busArrivals, busDemand, busRiders, busRunning, inRect, lotRect, parkingCapacity } from './transport.js';
 import {
   CLOSED_CM,
   WIND_HOLD_UNTIL,
@@ -113,6 +114,7 @@ export class World {
     initEconomy(this);
     initPatrol(this);
     initNight(this);
+    initPrices(this);
     initStaff(this);
     initWeather(this);
     this._resetSeasonStats();
@@ -492,8 +494,9 @@ export class World {
     const size = Math.min(260, 18 + 26 * usable + 5 * trails);
     const price = this.rules.money ? priceDemand(this.ticketPrice, this.reputation) : 1;
     const bus = 1 + busDemand(this);
+    const parking = parkingDemand(this);
     const season = this.todayDemand.mult * weatherDemand(this) * (openBuildings(this, 'rink').length ? 1 + BUILDINGS.rink.demand : 1) * bus;
-    return Math.round(Math.min(480 * bus, size * this.rules.guests * reputationDemand(this.reputation) * price * season));
+    return Math.round(Math.min(480 * bus, size * this.rules.guests * reputationDemand(this.reputation) * price * parking * season));
   }
 
   /** End-of-evening sweep: finish town visits and count everyone's day. */
@@ -508,7 +511,7 @@ export class World {
     this.phase = 'summary';
     const s = this.stats;
     // Overnight guests at the inn pay for their rooms.
-    if (s.innGuests) earn(this, s.innGuests * BUILDINGS.inn.spend, 'lodging');
+    if (s.innGuests) earn(this, s.innGuests * priceOf(this, 'inn'), 'lodging');
     const staff = staffDayEnd(this);
     const finance = closeBooks(this);
     const ss = this.seasonStats;
@@ -600,6 +603,9 @@ export class World {
         return;
       }
       this.stats.cars += 1;
+      // Each car pays the parking fee once: a new car pulls in every few guests.
+      const fee = priceOf(this, 'parking');
+      if (fee && Math.ceil(this.stats.cars / GUESTS_PER_CAR) > Math.ceil((this.stats.cars - 1) / GUESTS_PER_CAR)) earn(this, fee, 'parking');
     } else if (by === 'bus') {
       this.stats.byBus += 1;
     }
@@ -652,6 +658,11 @@ export class World {
       skier.paid = this.ticketPrice;
       if (deal < -0.25) skier.thoughts.push(`${money(this.ticketPrice)} for a lift ticket? Pricey.`);
       else if (deal > 0.2) skier.thoughts.push('What a bargain of a lift ticket!');
+    }
+    // Drivers notice what parking costs.
+    if (by === 'car') {
+      skier.mood += priceMood(this, 'parking') * 0.5;
+      if (priceOf(this, 'parking') && priceWord(this, 'parking') === 'Rip-off') skier.thoughts.push(`${money(priceOf(this, 'parking'))} to park? Really?`);
     }
     // Some day guests stay on for the lights.
     if (!night && this.nightToday && rng.chance(STAY_ON)) skier.night = true;
@@ -881,12 +892,53 @@ export class World {
     this.revision += 1;
   }
 
+  /** Plan moving a building to point p: {ok, error?, x, z, cost, trees}. */
+  planMove(id, p) {
+    const b = this.town.get(id);
+    if (!b) return { ok: false, error: 'No building.' };
+    const spot = checkSpot(this, b.type, p.x, p.z, id);
+    if (!spot.ok) return spot;
+    if (Math.hypot(spot.x - b.x, spot.z - b.z) < 0.5) return { ...spot, ok: false, same: true, error: 'It’s already here.' };
+    return { ...spot, cost: moveFee(this, b) + spot.trees * TREE_CLEAR_COST };
+  }
+
+  /** Pick a building up and set it down at p. Guests inside head back to the base. */
+  moveBuilding(id, p) {
+    const plan = this.planMove(id, p);
+    if (!plan.ok) return plan;
+    if (!spend(this, plan.cost, 'building')) return { ok: false, code: 'money', error: `You need ${money(plan.cost)} to move it.` };
+    const b = this.town.get(id);
+    for (const s of this.skiers.values()) {
+      if (s.state === 'visiting' && s.visit?.id === id) {
+        if (s.visit.phase === 'inside') {
+          // Out the old door before the building goes.
+          const door = doorOf(b);
+          s.x = door.x;
+          s.z = door.z;
+        }
+        s.state = 'base';
+        s.pose = 'walk';
+        s.visit = null;
+        s.route = null;
+        s.target = null;
+      }
+    }
+    Object.assign(b, { x: plan.x, z: plan.z, y: plan.y });
+    this._road = null;
+    this._restoreTrees();
+    this._clearTrees();
+    refreshPaths(this);
+    assignStaff(this, { midday: true });
+    this.revision += 1;
+    return { ok: true, building: b, cost: plan.cost };
+  }
+
   /** Overnight guests at the inn tonight: more when the resort is popular and busy. */
   innGuests() {
     let rooms = 0;
     for (const b of openBuildings(this, 'inn')) rooms += BUILDINGS.inn.rooms;
     if (!rooms) return 0;
-    const occ = Math.min(1, (0.35 + 0.1 * this.reputation) * this.todayDemand.mult);
+    const occ = Math.min(1, (0.35 + 0.1 * this.reputation) * this.todayDemand.mult * buyFactor(this, 'inn'));
     return Math.round(rooms * occ);
   }
 

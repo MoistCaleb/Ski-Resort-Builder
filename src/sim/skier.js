@@ -12,6 +12,7 @@ import { officeDoor } from './site.js';
 import { routeTo } from './paths.js';
 import { reportInjury } from './patrol.js';
 import { closingFor, liftRunning } from './night.js';
+import { PRICE_ITEMS, buyChance, buyFactor, priceMood, priceOf, priceThought } from './prices.js';
 
 const WALK_SPEED = 1.5;
 const HIKE_SPEED = 1.0;
@@ -237,17 +238,23 @@ function startVisit(world, skier, b, kind, minutes, then) {
 
 /** What happens inside. */
 function finishVisit(world, skier, b, kind) {
-  const spec = BUILDINGS[b.type];
   // Today's tally for the building's card.
   if (b.day !== world.day) Object.assign(b, { day: world.day, guests: 0, earned: 0 });
   b.guests += 1;
-  if (world.rules.money) b.earned += spec.spend || 0;
+  const key = kind === 'lunch' ? 'cafe' : b.type;
+  const price = PRICE_ITEMS[key] ? priceOf(world, key) : 0;
+  if (world.rules.money) b.earned += price;
+  if (PRICE_ITEMS[key]) {
+    skier.mood += priceMood(world, key);
+    const said = priceThought(world, key);
+    if (said) think(skier, said);
+  }
   if (kind === 'rental') {
-    world.earnTown(spec.spend, 'town');
+    world.earnTown(price, 'town');
     skier.mood += 3;
     think(skier, 'Fresh rental gear, perfectly fitted.');
   } else if (kind === 'lesson') {
-    world.earnTown(spec.spend, 'lessons');
+    world.earnTown(price, 'lessons');
     const g = skier.guest;
     g.skill = Math.min(MAX_SKILL, g.skill + 0.35);
     skier.mood += 5;
@@ -257,13 +264,13 @@ function finishVisit(world, skier, b, kind) {
     skier.energy = Math.min(100, skier.energy + 35);
     skier.mood += 4;
     skier.hadLunch = true;
-    world.cashFood(spec.spend);
+    world.cashFood(price);
   } else if (kind === 'bar') {
-    world.earnTown(spec.spend, 'town');
+    world.earnTown(price, 'town');
     skier.mood += 6;
     think(skier, 'Cocoa and stories by the fire. What a day.');
   } else if (kind === 'rink') {
-    world.earnTown(spec.spend, 'town');
+    world.earnTown(price, 'town');
     skier.mood += 5;
     think(skier, 'Skating under the lights. Lovely.');
   }
@@ -329,7 +336,7 @@ function morningErrands(world, skier) {
   if (!skier.rented) {
     skier.rented = true;
     const shop = skill < 1.6 ? pickBuilding(world, 'rental') : null;
-    if (shop && world.rng.chance(0.7)) {
+    if (shop && world.rng.chance(buyChance(world, 'rental', 0.7))) {
       startVisit(world, skier, shop, 'rental', world.rng.range(6, 12), 'base');
       return true;
     }
@@ -337,7 +344,7 @@ function morningErrands(world, skier) {
   if (!skier.lessoned) {
     skier.lessoned = true;
     const school = skill < 2.2 && (world.lessonsLeft || 0) > 0 ? pickBuilding(world, 'school') : null;
-    if (school && world.rng.chance(skill < 1 ? 0.6 : 0.35)) {
+    if (school && world.rng.chance(buyChance(world, 'school', skill < 1 ? 0.6 : 0.35))) {
       world.lessonsLeft -= 1;
       startVisit(world, skier, school, 'lesson', world.rng.range(55, 80), 'base');
       return true;
@@ -364,7 +371,8 @@ function decideAtBase(world, skier) {
     if (world.lodge.closed || inside >= tier.seats) {
       // The lodge is full: try a café in town.
       const cafe = pickBuilding(world, 'cafe', BUILDINGS.cafe.seats);
-      if (cafe) return startVisit(world, skier, cafe, 'lunch', world.rng.range(25, 40), 'base');
+      if (cafe && world.rng.chance(buyChance(world, 'cafe', 1))) return startVisit(world, skier, cafe, 'lunch', world.rng.range(25, 40), 'base');
+      if (cafe) return packedLunch(world, skier, 'cafe');
       // No seat: grab a snack outside and carry on, a little grumpier.
       skier.hadLunch = true;
       skier.energy = Math.min(100, skier.energy + 12);
@@ -373,6 +381,7 @@ function decideAtBase(world, skier) {
       think(skier, world.lodge.closed ? 'The lodge is closed today. Just a granola bar for lunch.' : 'The lodge is packed! No seats anywhere.');
       return;
     }
+    if (!world.rng.chance(buyChance(world, 'lunch', 1))) return packedLunch(world, skier, 'lunch');
     skier.state = 'lodge';
     skier.timer = world.rng.range(25, 45);
     skier.pose = 'hidden';
@@ -407,14 +416,23 @@ function decideAtBase(world, skier) {
   skier.pose = 'walk';
 }
 
+/** Lunch is too dear: a sandwich from the car instead, a little less cheerful. */
+function packedLunch(world, skier, key) {
+  skier.hadLunch = true;
+  skier.energy = Math.min(100, skier.energy + 20);
+  skier.mood -= 2;
+  world.stats.skippedLunch = (world.stats.skippedLunch || 0) + 1;
+  think(skier, priceThought(world, key, false) + ' I brought sandwiches.');
+}
+
 function goHome(world, skier, apres = true) {
   // After the lifts close, some guests stop in town on the way home.
   if (apres && world.minutes > LIFTS_CLOSE - 75 && skier.mood >= 15) {
     const bar = pickBuilding(world, 'bar', 30);
     const rink = pickBuilding(world, 'rink', 40);
     const r = world.rng.next();
-    if (bar && r < 0.45) return startVisit(world, skier, bar, 'bar', world.rng.range(30, 50), 'home');
-    if (rink && r > 0.7) return startVisit(world, skier, rink, 'rink', world.rng.range(25, 40), 'home');
+    if (bar && r < 0.45 * buyFactor(world, 'bar')) return startVisit(world, skier, bar, 'bar', world.rng.range(30, 50), 'home');
+    if (rink && r > 1 - 0.3 * buyFactor(world, 'rink')) return startVisit(world, skier, rink, 'rink', world.rng.range(25, 40), 'home');
   }
   skier.state = 'leaving';
   skier.pose = 'walk';
@@ -728,9 +746,11 @@ export function updateSkier(world, skier, dt, dMin) {
       if (skier.timer <= 0) {
         const tier = LODGE_TIERS[world.lodge.tier];
         skier.energy = Math.min(100, skier.energy + 35);
-        skier.mood += 4 + tier.mood;
+        skier.mood += 4 + tier.mood + priceMood(world, 'lunch');
         skier.hadLunch = true;
-        world.cashFood(tier.spend);
+        world.cashFood(priceOf(world, 'lunch'));
+        const said = priceThought(world, 'lunch');
+        if (said) think(skier, said);
         skier.state = 'base';
         skier.pose = 'walk';
         const pz = plaza(world);

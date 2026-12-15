@@ -72,7 +72,7 @@ export class Overlays {
     this.clear();
     const s = BUILDINGS[type];
     const t = this.world.terrain;
-    const color = plan.ok ? '#3fbf6a' : '#e5484d';
+    const color = plan.ok ? '#3fbf6a' : plan.same ? '#5aa0e6' : '#e5484d';
     const lot = new THREE.Mesh(
       new THREE.BoxGeometry(s.w, 1.2, s.d),
       new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45, depthTest: false }),

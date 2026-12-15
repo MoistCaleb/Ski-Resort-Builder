@@ -1660,3 +1660,35 @@ body.card-open .hint {
   width: 16px;
   height: 16px;
 }
+
+/* Camera turn buttons, on the right edge. */
+.turns {
+  position: absolute;
+  right: calc(10px + var(--safe-right, 0px));
+  top: 42%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+#ui .turns .icon-btn {
+  pointer-events: auto;
+  height: 40px;
+  display: flex;
+  align-items: center;
+}
+
+.turns .icon-btn svg {
+  width: 22px;
+  height: 22px;
+}
+
+#ui .turns .icon-btn:disabled {
+  opacity: 0.4;
+}
+
+body.setup .toolbar,
+body.setup .turns {
+  display: none;
+}

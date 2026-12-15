@@ -45,6 +45,8 @@ import {
 import { cleanName, normalizeRules } from './rules.js';
 import { assignStaff, initStaff, staffDayEnd } from './staff.js';
 import { BUILDINGS, checkSpot, openBuildings, treeUnderBuilding } from './town.js';
+import { defaultOffice, officeRect, planOffice, planParking } from './site.js';
+import { planPath, refreshPaths } from './paths.js';
 import { BUS_LINES, BUS_ORDER, busArrivals, busDemand, busRiders, busRunning, inRect, lotRect, parkingCapacity } from './transport.js';
 import {
   CLOSED_CM,
@@ -86,6 +88,9 @@ export class World {
     // started: the first winter has begun; completed: winters finished.
     this.season = { phase: 'winter', year: 1, day: 1, month: 0, clock: 0, started: true, completed: 0, passesSold: 0 };
     this.terrain = new Terrain({ seed: this.seed, type: this.mapType });
+    this.terrain.base.office = defaultOffice(this.terrain);
+    // A new game from the title screen starts by placing the ticket office, then the lot.
+    this.setup = options.setup ? { step: 'office' } : null;
     this.rng = new Rng(this.seed ^ 0x5bd1e995);
     this.nextId = 1;
     this.lifts = new Map();
@@ -93,6 +98,8 @@ export class World {
     this.skiers = new Map();
     this.guests = new Map();
     this.town = new Map(); // town buildings by id
+    this.paths = new Map(); // walking paths by id
+    this.pathRoutes = new Map();
     this.parking = { tier: 0, pending: null, name: '' };
     this.buses = {}; // bus lines bought: id -> {on}
     this.day = 1;
@@ -622,6 +629,7 @@ export class World {
     if (plan.ok) {
       for (const end of [plan.lift.bottom, plan.lift.top]) {
         if (inRect(lotRect(this.terrain, this.parking.tier, 0.5), end.x, end.z)) return { ok: false, error: 'That’s the parking lot. Put the station beside it.' };
+        if (inRect(officeRect(this.terrain.base.office, 1), end.x, end.z)) return { ok: false, error: 'That’s the ticket office. Put the station beside it.' };
       }
       plan.cost = liftBuildCost(plan.lift.length);
       if (this.seasonsOn && !this.inSummer) {
@@ -667,6 +675,71 @@ export class World {
     }
   }
 
+  // ---------------------------------------------------------------- site setup
+
+  planOffice(p) {
+    return planOffice(this, p);
+  }
+
+  /** Put the ticket office down (setup step one). */
+  placeOffice(p) {
+    const plan = planOffice(this, p);
+    if (!plan.ok) return plan;
+    this.terrain.base.office = { x: plan.x, z: plan.z, y: plan.y };
+    if (this.setup) this.setup.step = 'parking';
+    this.revision += 1;
+    return plan;
+  }
+
+  planParking(p) {
+    return planParking(this, p);
+  }
+
+  /** Put the parking lot down (setup step two); the road follows it. */
+  placeParking(p) {
+    const plan = planParking(this, p);
+    if (!plan.ok) return plan;
+    this.terrain.base.parking = { x: plan.x, z: plan.z, y: plan.y };
+    this.terrain._busRoad = null;
+    this._road = null;
+    this.setup = null;
+    refreshPaths(this);
+    this.revision += 1;
+    return plan;
+  }
+
+  // ---------------------------------------------------------------- paths
+
+  planPath(a, b) {
+    return planPath(this, a, b);
+  }
+
+  addPath(a, b) {
+    const plan = planPath(this, a, b);
+    if (!plan.ok) return plan;
+    if (!spend(this, plan.cost, 'building')) return { ok: false, code: 'money', error: `You need ${money(plan.cost)} for this.` };
+    const id = this.nextId++;
+    const path = { id, a: { x: plan.a.x, z: plan.a.z }, b: { x: plan.b.x, z: plan.b.z }, length: plan.length, buildCost: plan.cost };
+    this.paths.set(id, path);
+    this.refreshPaths();
+    return { ok: true, path };
+  }
+
+  removePath(id) {
+    const path = this.paths.get(id);
+    if (!path) return;
+    earn(this, Math.round((path.buildCost || 0) * REMOVE_REFUND), 'refunds');
+    this.paths.delete(id);
+    this.refreshPaths();
+  }
+
+  /** Recheck which buildings a path links up, and restaff (beds and shops may change). */
+  refreshPaths() {
+    refreshPaths(this);
+    assignStaff(this, { midday: true });
+    this.revision += 1;
+  }
+
   // ---------------------------------------------------------------- town
 
   /** Plan a town building at a tapped point: {ok, error?, x, z, cost, trees, locked?}. */
@@ -694,6 +767,7 @@ export class World {
     this.town.set(id, b);
     this._road = null;
     this._clearTrees();
+    refreshPaths(this);
     assignStaff(this, { midday: true });
     this.revision += 1;
     this._checkMilestones();
@@ -712,6 +786,7 @@ export class World {
       }
     }
     this._restoreTrees();
+    refreshPaths(this);
     assignStaff(this, { midday: true });
     this.revision += 1;
   }
@@ -851,6 +926,7 @@ export class World {
     else if (target.kind === 'skier' && this.guests.has(target.id)) Object.assign(this.guests.get(target.id), { name, named: true });
     else if (target.kind === 'building' && this.town.has(target.id)) this.town.get(target.id).name = name;
     else if (target.kind === 'parking') this.parking.name = name;
+    else if (target.kind === 'office') this.officeName = name;
     else if (target.kind === 'staff' && this.staff.list.some((p) => p.id === target.id)) this.staff.list.find((p) => p.id === target.id).name = name;
     else return null;
     return name;

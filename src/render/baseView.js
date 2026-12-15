@@ -4,40 +4,9 @@ import * as THREE from 'three';
 
 export const lambert = (color) => new THREE.MeshLambertMaterial({ color, flatShading: true });
 
-function buildRoad(terrain, parking) {
-  const start = parking.x + 6;
-  const end = terrain.size - 0.5;
-  const half = 1.8;
-  const pos = [];
-  const steps = Math.max(2, Math.ceil((end - start) / 2));
-  const at = (t, side) => {
-    const d = start + (end - start) * t;
-    // A gentle S-bend so it reads as a road, not a ruler line.
-    const wiggle = Math.sin(t * Math.PI * 2) * 5 * t;
-    const x = d + wiggle + side * half * Math.SQRT1_2;
-    const z = d - wiggle - side * half * Math.SQRT1_2;
-    return [x, terrain.heightAt(x, z) + 0.08, z];
-  };
-  for (let k = 0; k < steps; k++) {
-    const t0 = k / steps;
-    const t1 = (k + 1) / steps;
-    const a = at(t0, -1);
-    const b = at(t0, 1);
-    const c = at(t1, 1);
-    const d = at(t1, -1);
-    pos.push(...a, ...b, ...c, ...a, ...c, ...d);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.computeVertexNormals();
-  const road = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: '#7d7f8a', side: THREE.DoubleSide }));
-  road.receiveShadow = true;
-  return road;
-}
-
 export function buildBase(terrain) {
   const group = new THREE.Group();
-  const { lodge, parking } = terrain.base;
+  const { lodge } = terrain.base;
 
   const lodgeGroup = buildLodge(0);
   lodgeGroup.position.set(lodge.x, lodge.y, lodge.z);
@@ -46,8 +15,6 @@ export function buildBase(terrain) {
   group.userData.lodgeTier = 0;
 
   // The parking lot, its cars and the buses live in transportView.js.
-  // The access road: from the lot out through the valley to the edge of the map.
-  group.add(buildRoad(terrain, parking));
   group.traverse((o) => {
     if (o.isMesh) {
       o.castShadow = true;

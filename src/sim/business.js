@@ -401,6 +401,7 @@ function applyOvernight(world) {
   if (world.parking?.pending != null) {
     world.parking.tier = world.parking.pending;
     world.parking.pending = null;
+    world.refreshPaths?.();
     world.notify(`Your ${PARKING_TIERS[world.parking.tier].name.toLowerCase()} is open: ${PARKING_TIERS[world.parking.tier].spaces} spaces.`, 'good');
   }
   world.refreshTrees();

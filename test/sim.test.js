@@ -625,6 +625,22 @@ function findSpot(w, type) {
   return null;
 }
 
+/** Draw walking paths from the base area to a building's door, in stretches. */
+function linkByPath(w, b) {
+  const pts = suggestRoute(w, b).reverse(); // from the base area out to the door
+  for (let i = 1; i < pts.length; i++) {
+    const from = pts[i - 1];
+    const to = pts[i];
+    const n = Math.ceil(Math.hypot(to.x - from.x, to.z - from.z) / 30);
+    for (let k = 1; k <= n; k++) {
+      const a = { x: from.x + ((to.x - from.x) * (k - 1)) / n, z: from.z + ((to.z - from.z) * (k - 1)) / n };
+      const e = { x: from.x + ((to.x - from.x) * k) / n, z: from.z + ((to.z - from.z) * k) / n };
+      const res = w.addPath(a, e);
+      assert.ok(res.ok, res.error);
+    }
+  }
+}
+
 test('the first two staff need no beds; the third means everyone does', () => {
   const { w } = demoWorld();
   assert.equal(w.staff.list.length, FREE_STAFF);
@@ -636,6 +652,8 @@ test('the first two staff need no beds; the third means everyone does', () => {
   assert.ok(spot, 'there is room for a cabin in the valley');
   const res = w.addBuilding('cabin', spot);
   assert.ok(res.ok, res.error);
+  assert.equal(beds(w), 0, 'a cabin with no path to it houses nobody');
+  linkByPath(w, res.building);
   assert.equal(beds(w), BUILDINGS.cabin.beds);
   assert.equal(housedIds(w).size, 3);
 });
@@ -682,6 +700,7 @@ test('guests rent gear, take lessons, have après, and pay for it', () => {
   for (const type of ['dorm', 'rental', 'school', 'bar']) {
     const res = w.addBuilding(type, findSpot(w, type));
     assert.ok(res.ok, `${type}: ${res.error}`);
+    connectBuilding(w, res.building);
   }
   hire(w, 'service');
   hire(w, 'service');
@@ -728,6 +747,8 @@ test('staff and town survive a save; old saves get a crew', () => {
 
 // ---------------------------------------------------------------- parking and buses
 
+import { doorOf } from '../src/sim/town.js';
+import { connectBuilding, inHub, pathAt, suggestRoute } from '../src/sim/paths.js';
 import { PARKING_TIERS, busPose, busStop, lotRect, lotReserve, parkingCapacity } from '../src/sim/transport.js';
 import { buyBusLine } from '../src/sim/business.js';
 
@@ -811,4 +832,92 @@ test('parking and buses survive a save; old saves get a paved lot', () => {
   const old = loadWorld(data);
   assert.equal(old.parking.tier, 1);
   assert.deepEqual(old.buses, {});
+});
+
+// ---------------------------------------------------------------- site and paths
+
+test('town buildings open only once a path links them to the base area', () => {
+  const { w } = demoWorld();
+  w.cash = 1e6;
+  const bar = w.addBuilding('bar', findSpot(w, 'bar')).building;
+  assert.equal(bar.connected, false);
+  hire(w, 'service');
+  linkByPath(w, bar);
+  assert.equal(bar.connected, true);
+  const route = w.pathRoutes.get(bar.id);
+  assert.ok(route.length >= 2);
+  assert.ok(inHub(w, route[0].x, route[0].z), 'the route starts in the base area');
+  // Paths can't run through a building.
+  const door = doorOf(bar);
+  const c = toUVt(bar);
+  const through = w.planPath({ x: door.x, z: door.z }, { x: c.x, z: c.z });
+  assert.equal(through.ok, false);
+  // Removing a stretch cuts it off again.
+  const hit = pathAt(w, door, 3);
+  w.removePath(hit.path.id);
+  assert.equal(bar.connected, false);
+});
+
+function toUVt(b) {
+  return { x: b.x, z: b.z };
+}
+
+test('guests walk the path to a building and back', () => {
+  const { w } = demoWorld();
+  w.cash = 1e6;
+  const bar = w.addBuilding('bar', findSpot(w, 'bar')).building;
+  hire(w, 'service');
+  linkByPath(w, bar);
+  let onPath = 0;
+  let visits = 0;
+  w.minutes = 14 * 60;
+  for (let k = 0; k < 6000 && w.phase === 'running'; k++) {
+    w.update(0.25);
+    for (const s of w.skiers.values()) {
+      if (s.state !== 'visiting' || s.visit?.phase !== 'walk') continue;
+      visits++;
+      if (pathAt(w, s, 1.5) || inHub(w, s.x, s.z)) onPath++;
+    }
+  }
+  assert.ok(visits > 0, 'someone went for après');
+  assert.ok(onPath / visits > 0.9, `walked on the path (${onPath}/${visits})`);
+});
+
+test('a new game places the ticket office, then the parking lot; both are saved', () => {
+  const w = new World(4, { setup: true });
+  assert.equal(w.setup.step, 'office');
+  const lodge = w.terrain.base.lodge;
+  assert.equal(w.placeOffice({ x: lodge.x, z: lodge.z }).ok, false, 'not on the lodge');
+  assert.equal(w.placeOffice({ x: 40, z: 40 }).ok, false, 'not up the mountain');
+  const o = w.terrain.base.office;
+  assert.ok(w.placeOffice({ x: o.x + 2, z: o.z - 2 }).ok);
+  assert.equal(w.setup.step, 'parking');
+  assert.equal(w.planParking({ x: 40, z: 40 }).ok, false);
+  const P = w.terrain.base.parking;
+  const spot = { x: P.x + 3, z: P.z - 3 };
+  assert.ok(w.placeParking(spot).ok, w.planParking(spot).error);
+  assert.equal(w.setup, null);
+  const back = loadWorld(saveToJson(w));
+  assert.equal(Math.round(back.terrain.base.parking.x), Math.round(w.terrain.base.parking.x));
+  assert.equal(Math.round(back.terrain.base.office.z), Math.round(w.terrain.base.office.z));
+  // Guests stop at the ticket office on the way in.
+  w.addLift({ x: 128, z: 128 }, { x: 60, z: 60 });
+  w.speed = 1;
+  let atOffice = 0;
+  for (let k = 0; k < 400; k++) {
+    w.update(0.25);
+    for (const s of w.skiers.values()) if (s.toOffice) atOffice++;
+  }
+  assert.ok(atOffice > 0);
+});
+
+test('old saves get paths to their buildings', () => {
+  const { w } = demoWorld();
+  w.cash = 1e6;
+  const cabin = w.addBuilding('cabin', findSpot(w, 'cabin')).building;
+  const data = serializeWorld(w);
+  delete data.paths;
+  const back = loadWorld(data);
+  assert.equal(back.town.get(cabin.id).connected, true);
+  assert.ok(back.paths.size >= 1);
 });

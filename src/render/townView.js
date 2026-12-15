@@ -3,6 +3,8 @@
 import * as THREE from 'three';
 import { cabin, lambert } from './baseView.js';
 import { BUILDINGS } from '../sim/town.js';
+import { OFFICE } from '../sim/site.js';
+import { PATH_WIDTH } from '../sim/paths.js';
 
 const box = (w, h, d, color) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), lambert(color));
 
@@ -167,6 +169,61 @@ const MODELS = {
   },
 };
 
+/** The ticket office: a little red booth with a counter and a TICKETS board. */
+function ticketOffice() {
+  const g = cabin(OFFICE.w, OFFICE.d, 2.6, '#b8322a');
+  const counter = box(OFFICE.w - 1, 0.9, 0.5, '#e9e2d2');
+  counter.position.set(0, 0.45, OFFICE.d / 2 + 0.25);
+  const board = box(3.2, 0.7, 0.12, '#f3a712');
+  board.position.set(0, 3.0, OFFICE.d / 2 + 0.2);
+  const stripe = box(3.0, 0.16, 0.14, '#2b2930');
+  stripe.position.set(0, 3.0, OFFICE.d / 2 + 0.22);
+  g.add(counter, board, stripe, lamp(-OFFICE.w / 2 - 0.6, OFFICE.d / 2 + 0.6), lamp(OFFICE.w / 2 + 0.6, OFFICE.d / 2 + 0.6));
+  return g;
+}
+
+const PATH_SUMMER = '#b8a07a';
+const PATH_WINTER = '#c9bba6';
+
+/** A path as a flat ribbon draped on the ground, with round ends so joins look tidy. */
+function pathMesh(terrain, path, mat) {
+  const { a, b } = path;
+  const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+  const hw = PATH_WIDTH / 2;
+  const nx = ((b.z - a.z) / len) * hw;
+  const nz = (-(b.x - a.x) / len) * hw;
+  const steps = Math.max(1, Math.ceil(len / 1.5));
+  const pos = [];
+  const v = (p, s) => {
+    const x = p.x + nx * s;
+    const z = p.z + nz * s;
+    return [x, terrain.heightAt(x, z) + 0.1, z];
+  };
+  for (let k = 0; k < steps; k++) {
+    const p0 = { x: a.x + ((b.x - a.x) * k) / steps, z: a.z + ((b.z - a.z) * k) / steps };
+    const p1 = { x: a.x + ((b.x - a.x) * (k + 1)) / steps, z: a.z + ((b.z - a.z) * (k + 1)) / steps };
+    const A = v(p0, -1);
+    const B = v(p0, 1);
+    const C = v(p1, 1);
+    const D = v(p1, -1);
+    pos.push(...A, ...C, ...B, ...A, ...D, ...C);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.computeVertexNormals();
+  const g = new THREE.Group();
+  const ribbon = new THREE.Mesh(geo, mat);
+  ribbon.receiveShadow = true;
+  g.add(ribbon);
+  for (const end of [a, b]) {
+    const cap = new THREE.Mesh(new THREE.CircleGeometry(hw, 12).rotateX(-Math.PI / 2), mat);
+    cap.position.set(end.x, terrain.heightAt(end.x, end.z) + 0.1, end.z);
+    cap.receiveShadow = true;
+    g.add(cap);
+  }
+  return g;
+}
+
 export class TownView {
   constructor(world, parent) {
     this.world = world;
@@ -181,6 +238,20 @@ export class TownView {
     for (const c of [...this.group.children]) {
       this.group.remove(c);
       c.traverse((o) => o.geometry?.dispose());
+    }
+    const w = this.world;
+    // Paths first, so they sit under everything.
+    this.pathMat = this.pathMat || new THREE.MeshLambertMaterial({ color: PATH_WINTER, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2 });
+    for (const path of w.paths.values()) this.group.add(pathMesh(w.terrain, path, this.pathMat));
+    if (w.setup?.step !== 'office') {
+      const o = w.terrain.base.office;
+      const m = ticketOffice();
+      m.position.set(o.x, o.y, o.z);
+      m.rotation.y = Math.PI / 4;
+      m.traverse((x) => {
+        if (x.isMesh) x.castShadow = true;
+      });
+      this.group.add(m);
     }
     for (const b of this.world.town.values()) {
       const m = (MODELS[b.type] || MODELS.cabin)();
@@ -201,6 +272,7 @@ export class TownView {
   /** Snow on the roofs, like the lodge. */
   setRoofSnow(on) {
     this.roofs = on;
+    this.pathMat?.color.set(on ? PATH_WINTER : PATH_SUMMER);
     this.group.traverse((o) => {
       if (o.name === 'snow') o.visible = on;
     });

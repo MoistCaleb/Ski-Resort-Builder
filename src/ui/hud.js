@@ -21,6 +21,8 @@ export const ICONS = {
   pause: '<svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>',
   people:
     '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3" fill="currentColor"/><circle cx="17" cy="9" r="2.4" fill="currentColor" opacity=".7"/><path d="M3 20c0-4 3-6 6-6s6 2 6 6zM14 20c0-3 1.5-4.6 3-4.6S21 17 21 20z" fill="currentColor"/></svg>',
+  turnLeft: '<svg viewBox="0 0 24 24"><path d="M8.5 6.5H4.5V2.5M4.8 6.3A8.2 8.2 0 1 1 3.8 13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  turnRight: '<svg viewBox="0 0 24 24"><path d="M15.5 6.5h4V2.5M19.2 6.3A8.2 8.2 0 1 0 20.2 13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   menu: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   coin: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="currentColor"/><path d="M14.8 9.2c-.5-.9-1.5-1.4-2.8-1.4-1.6 0-2.7.8-2.7 2 0 2.8 5.6 1.4 5.6 4.3 0 1.2-1.2 2.1-2.9 2.1-1.4 0-2.5-.6-3-1.6M12 6.2v1.6M12 16.2v1.6" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>',
   leaf: '<svg viewBox="0 0 24 24"><path d="M5 19c0-8 5-14 15-15-1 10-7 15-15 15z" fill="currentColor"/><path d="M4 20l8-8" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>',
@@ -96,14 +98,30 @@ export class Hud {
       this.toolButtons[mode] = b;
     }
 
+    // Turn the camera a step left or right.
+    const turns = el('div', 'turns');
+    this.turnButtons = [-1, 1].map((d) => {
+      const b = el('button', 'pill icon-btn', d < 0 ? ICONS.turnLeft : ICONS.turnRight);
+      b.setAttribute('aria-label', d < 0 ? 'Turn the view left' : 'Turn the view right');
+      b.addEventListener('click', () => this.h.turn(d));
+      turns.append(b);
+      return b;
+    });
+
     this.modal = el('div', 'modal hidden');
-    root.append(top, this.hint, this.toastEl, this.card, tools, this.modal);
+    root.append(top, this.hint, this.toastEl, this.card, tools, turns, this.modal);
 
     // Buttons inside cards and panels carry data-act; one listener handles them all.
     root.addEventListener('click', (e) => {
       const t = e.target.closest('[data-act]');
       if (t && root.contains(t) && !t.disabled) this.h.action(t.dataset.act, t.dataset, t);
     });
+  }
+
+  /** Grey out the turn button that has no further step. */
+  setTurn(step) {
+    this.turnButtons[0].disabled = step <= -1;
+    this.turnButtons[1].disabled = step >= 1;
   }
 
   setMode(mode) {

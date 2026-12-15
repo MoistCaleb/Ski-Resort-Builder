@@ -63,7 +63,7 @@ export function staffOf(world, role) {
 }
 
 function townHas(world, type) {
-  for (const b of world.town?.values() || []) if (b.type === type && !b.pending) return true;
+  for (const b of world.town?.values() || []) if (b.type === type && !b.pending && b.connected !== false) return true;
   return false;
 }
 
@@ -71,7 +71,8 @@ function townHas(world, type) {
 
 export function beds(world) {
   let n = 0;
-  for (const b of world.town?.values() || []) if (!b.pending) n += BUILDINGS[b.type].beds || 0;
+  // Only housing a path links to the base area counts: staff have to get to work.
+  for (const b of world.town?.values() || []) if (!b.pending && b.connected !== false) n += BUILDINGS[b.type].beds || 0;
   return n;
 }
 

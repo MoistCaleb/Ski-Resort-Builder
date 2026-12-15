@@ -4,10 +4,43 @@
 import * as THREE from 'three';
 import { lambert } from './baseView.js';
 import { BUS_LINES, BUS_ORDER, GUESTS_PER_CAR, LOT_DEPTH, PARKING_TIERS, busPose, busStop, parkingCapacity } from '../sim/transport.js';
-import { toUV, fromUV } from '../sim/town.js';
+import { roadPoints } from '../sim/town.js';
 
 const CAR_COLORS = ['#e4572e', '#29335c', '#f3a712', '#669bbc', '#a8c686', '#f4f7fc', '#3d405b', '#8c2f39'];
 const box = (w, h, d, color) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), lambert(color));
+
+/** The access road: a ribbon along the road's centerline. */
+function buildRoad(terrain) {
+  const pts = roadPoints(terrain);
+  const half = 1.8;
+  const pos = [];
+  const side = (i) => {
+    const a = pts[Math.max(0, i - 1)];
+    const b = pts[Math.min(pts.length - 1, i + 1)];
+    const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+    return { nx: (b.z - a.z) / len, nz: -(b.x - a.x) / len };
+  };
+  const at = (i, s) => {
+    const p = pts[i];
+    const n = side(i);
+    const x = p.x + n.nx * half * s;
+    const z = p.z + n.nz * half * s;
+    return [x, terrain.heightAt(x, z) + 0.08, z];
+  };
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = at(i, -1);
+    const b = at(i, 1);
+    const c = at(i + 1, 1);
+    const d = at(i + 1, -1);
+    pos.push(...a, ...b, ...c, ...a, ...c, ...d);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.computeVertexNormals();
+  const road = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: '#7d7f8a', side: THREE.DoubleSide }));
+  road.receiveShadow = true;
+  return road;
+}
 
 function car(color) {
   const g = new THREE.Group();
@@ -206,11 +239,31 @@ export class TransportView {
   update(dt = 0) {
     const w = this.world;
     const tier = w.parking?.tier || 0;
-    if (tier !== this.tier) {
+    const P = w.terrain.base.parking;
+    const placeKey = `${P.x.toFixed(2)},${P.z.toFixed(2)}`;
+    if (tier !== this.tier || placeKey !== this.placeKey) {
+      if (placeKey !== this.placeKey) {
+        this.placeKey = placeKey;
+        if (this.road) {
+          this.group.remove(this.road);
+          this.road.geometry.dispose();
+        }
+        this.road = buildRoad(w.terrain);
+        this.group.add(this.road);
+        if (this.stop) {
+          this.group.remove(this.stop);
+          this.stop = null;
+          this.lines = '';
+        }
+      }
       this.tier = tier;
       this._buildLot(tier);
       this.setRoofSnow(this.roofs);
     }
+    // During setup the lot and road appear once they're placed.
+    const placed = !w.setup;
+    this.lot.visible = placed;
+    this.road.visible = placed;
     this._syncBuses();
     this.fillTimer -= dt;
     if (this.fillTimer <= 0) {
@@ -234,10 +287,9 @@ export class TransportView {
       // Buses in the bay park side by side.
       let { x, z } = pose;
       if (pose.parked) {
-        const c = toUV(x, z);
-        const p = fromUV(c.u, c.v + k * 2.4);
-        x = p.x;
-        z = p.z;
+        // Side by side, away from the shelter.
+        x -= Math.cos(pose.heading) * k * 2.4;
+        z += Math.sin(pose.heading) * k * 2.4;
       }
       m.position.set(x, t.heightAt(x, z) + 0.05, z);
       m.rotation.y = pose.heading;

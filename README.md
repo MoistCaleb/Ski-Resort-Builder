@@ -4,7 +4,7 @@ A cozy, low-poly isometric ski resort tycoon for mobile. See [DESIGN.md](DESIGN.
 
 ## Prototype
 
-What's in it so far (build steps 1 to 5 of the design):
+What's in it so far (build steps 1 to 5 of the design, plus parking, buses and walking paths):
 
 - **Title screen and new-resort setup:** name your resort, pick one of six map types (classic peak, big mountain, gentle hills, long ridge, twin peaks, steep alpine) with a live preview, choose a map number, and set the rules: tycoon or free play (no money), starting cash, what happens when you go broke, upgrades earned or all unlocked, guest numbers, skier skill mix, injuries and day length
 - **Seasons:** each year is a 20-day ski winter (early December to April) and a 7-month summer.
@@ -43,6 +43,9 @@ What's in it so far (build steps 1 to 5 of the design):
   - Tap the lot to expand it: gravel lot (60 spaces) → paved lot (120, $10,000) → big lot (180, $22,000; unlocked by 100 guests in a day) → parking garage (300, $55,000; needs the Parking structures research, summer-only project). It grows sideways along the base area. Town buildings keep clear of that ground, and a lift station in the way blocks the expansion until you move it.
   - Research **Bus contracts** to run bus lines from the lot's card: Valley shuttle (60 seats a day), City coach (150; after your first winter) and Airport express (220; at 4 stars). Each has a one-off setup cost and a fee per ski day, and can be paused. Riders need no parking: some always take the bus, and the overflow from a full lot rides it when there are seats. Each line also brings 5–12% more guests. Buses drive the access road to a stop by the lot through the morning and afternoon.
   - Inn guests walk over from the inn and need no parking either.
+- **Laying out the base:** a new resort starts by asking where the **ticket office** goes (anywhere flat in the shaded base area) and then the **parking lot**, with a preview of the ground it grows into and the access road out to the valley. Every guest stops at the office for a ticket before heading to the lifts. Both are fixed once placed.
+- **Walking paths:** town buildings only open once a path links their door (the ring in front) to the base area, to another path, or to a linked building's door. Pick **Walking path** in the Town picker and tap from point to point; each stretch shows its length and cost first. After you build something that isn't linked yet, the game drops you straight into path drawing. Guests walk along the paths, and unlinked inns and staff housing don't count. Paths can't cross buildings, the office or lift stations, and they're refunded when removed.
+- **Turn the camera:** the arrows on the right edge (or Q and E) swing the view 45° left or right of the main angle and back.
 - **Rename anything:** the resort, every lift, trail, the lodge, town buildings, staff and any skier (the pencil on each card)
 - `?seed=123&map=alps` in the URL skips the title screen and opens that mountain directly
 - **Lifts:** tap the bottom station, then the top
@@ -70,6 +73,6 @@ npm run build    # static build in dist/
 
 ## Code layout
 
-- `src/sim/` is the simulation: terrain, lifts, trails, skiers and the clock. `save.js` turns a world into JSON and back (the terrain is regenerated from the map number). `seasons.js` is the calendar; `weather.js` is the weather, snowpack, trail surfaces and snowmaking; `staff.js` is hiring, housing and the daily rota; `town.js` is the town buildings and where they can go; `transport.js` is the parking lot and bus lines. `economy.js` holds every tunable price and unlock; `business.js` runs the money, upgrades, research, milestones and loan. Plain logic with no rendering code, so it can be carried over to Godot later.
+- `src/sim/` is the simulation: terrain, lifts, trails, skiers and the clock. `save.js` turns a world into JSON and back (the terrain is regenerated from the map number). `seasons.js` is the calendar; `weather.js` is the weather, snowpack, trail surfaces and snowmaking; `staff.js` is hiring, housing and the daily rota; `town.js` is the town buildings and where they can go; `transport.js` is the parking lot and bus lines; `site.js` is where the ticket office and lot can go; `paths.js` is walking paths and which buildings they link up. `economy.js` holds every tunable price and unlock; `business.js` runs the money, upgrades, research, milestones and loan. Plain logic with no rendering code, so it can be carried over to Godot later.
 - `src/render/` is the Three.js view, which reads the simulation state each frame.
 - `src/input/` handles touch and mouse gestures, and `src/ui/` the on-screen interface.

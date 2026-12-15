@@ -51,6 +51,8 @@ import { ContoursView, TreesView, buildTerrainMesh } from './render/terrainView.
 import { NetworkView } from './render/networkView.js';
 import { TownView } from './render/townView.js';
 import { TransportView } from './render/transportView.js';
+import { PATH_COST, pathAt, snapPathPoint } from './sim/paths.js';
+import { officeRect } from './sim/site.js';
 import { BUS_LINES, BUS_ORDER, GUESTS_PER_CAR, PARKING_TIERS, busStop, lotRect, parkingCapacity } from './sim/transport.js';
 import { BUILDINGS, BUILDING_ORDER, LODGE_STAFF, toUV } from './sim/town.js';
 import { FREE_STAFF, QUIT_DAYS, ROLES, UNHOUSED_EFFORT, ROLE_ORDER, dailyWages, fire, hire, housedIds, housingReport, staffNeeds, staffOf } from './sim/staff.js';
@@ -126,6 +128,13 @@ class Game {
       openMenu: () => this.openMenu(),
       openResort: () => this.openResort(),
       action: (act, data, el) => this.onAction(act, data, el),
+      turn: (d) => this.turnView(d),
+    });
+    // Q and E turn the view on a keyboard.
+    window.addEventListener('keydown', (e) => {
+      if (e.target?.tagName === 'INPUT' || this.hud.modalOpen || this.title?.open) return;
+      if (e.key === 'q' || e.key === 'Q') this.turnView(-1);
+      if (e.key === 'e' || e.key === 'E') this.turnView(1);
     });
     this.toastQueue = [];
     this.toastTimer = 0;
@@ -164,6 +173,7 @@ class Game {
       seed: seed || String(Math.floor(Math.random() * 1e6)),
       mapType: params.get('map') || 'classic',
       start: params.get('start') === 'winter' ? 'winter' : 'preseason',
+      setup: params.get('setup') === '1',
     });
     if (!seed) {
       // The mountain behind the title screen is scenery, never saved.
@@ -208,7 +218,8 @@ class Game {
 
   /** setup: {seed, mapType, resortName, rules} */
   newWorld(setup) {
-    const world = new World(setup.seed, { start: 'preseason', ...setup });
+    // A new resort starts by laying out the base: the ticket office, then the parking lot.
+    const world = new World(setup.seed, { start: 'preseason', setup: true, ...setup });
     world.saveId = newSaveId();
     this.useWorld(world);
   }
@@ -297,6 +308,9 @@ class Game {
     // Frame the mountain with the base area in view above the tool bar.
     const focus = terrain.valleyStart * terrain.size * 0.8;
     this.view.target.set(focus, 12 * (terrain.maxHeight / 62), focus);
+    this.view.yaw = 0;
+    this.view.yawGoal = 0;
+    this.hud.setTurn(0);
     this.view.updateCamera();
     this.selection = null;
     this.follow = false;
@@ -311,6 +325,55 @@ class Game {
     this.seasonKey = null;
     this.applySeasonLook();
     this.setMode('explore');
+    if (this.world.setup) this.startSetup();
+  }
+
+  // ---------------------------------------------------------------- base setup
+
+  /** A new resort: place the ticket office, then the parking lot. */
+  startSetup() {
+    const w = this.world;
+    const L = w.terrain.base.lodge;
+    this.view.target.set(L.x + 6, L.y, L.z + 6);
+    this.view.setZoom(2.1 * (w.terrain.size / 160));
+    this.setMode('setup');
+  }
+
+  setupTap(sx, sy) {
+    const w = this.world;
+    const p = this.groundAt(sx, sy);
+    if (!p || !w.setup) return;
+    const office = w.setup.step === 'office';
+    const plan = office ? w.planOffice(p) : w.planParking(p);
+    if (office) this.overlays.showOffice(plan);
+    else this.overlays.showParking(plan);
+    if (!plan.ok) {
+      this.hud.showCard(`<h2>${office ? 'Ticket office' : 'Parking lot'}</h2><div class="warn">${esc(plan.error)}</div>`, [], { closable: true });
+      return;
+    }
+    const body = office
+      ? `<h2>Ticket office here?</h2><div class="sub">Guests walk here from the parking lot and the bus stop to buy their tickets, then head for the lifts. Close to the lifts is best.</div>`
+      : `<h2>Parking lot here?</h2><div class="sub">Room for ${PARKING_TIERS[0].spaces} cars to start. The dashed outline is the ground it grows into when you expand it, and the road runs out to the valley.</div>`;
+    this.hud.showCard(body, [
+      { label: 'Move it', kind: 'ghost', onClick: () => this.hud.hideCard() },
+      {
+        label: 'Place here',
+        kind: 'primary',
+        onClick: () => {
+          const res = office ? w.placeOffice(plan) : w.placeParking(plan);
+          if (!res.ok) return this.hud.toast(res.error, 'error');
+          this.overlays.clear();
+          this.hud.hideCard();
+          if (w.setup) {
+            this.hud.toast('Ticket office placed.', 'good');
+            this.updateHint();
+          } else {
+            this.setMode('explore');
+            this.hud.toast('Your base is ready! Next: build a lift.', 'good', 3600);
+          }
+        },
+      },
+    ]);
   }
 
   /** Snow, grass and trail colors for the time of year. Cheap to call every frame. */
@@ -351,10 +414,20 @@ class Game {
     this.transportView.setRoofSnow(roofs);
   }
 
+  /** Turn the camera a 45° step left or right (one step either way from the main angle). */
+  turnView(d) {
+    if (!this.view || document.body.classList.contains('setup')) return;
+    this.hud.setTurn(this.view.turn(d));
+  }
+
   // ---------------------------------------------------------------- modes
 
   setMode(mode) {
+    // The base has to be laid out before anything else.
+    if (this.world.setup && mode !== 'setup') mode = 'setup';
+    document.body.classList.toggle('setup', mode === 'setup');
     this.mode = mode;
+    this.pathStart = null;
     this.clearDraft();
     this.liftStart = null;
     this.pending = null;
@@ -372,7 +445,11 @@ class Game {
     let text = '';
     let action = null;
     const paused = w.speed === 0 && w.phase === 'running' && !this.title?.open;
-    if (this.mode === 'explore' && paused && w.lifts.size > 0) {
+    if (this.mode === 'setup') {
+      text = w.setup?.step === 'office'
+        ? 'Welcome! First, tap the base area (shaded) to place your ticket office. Every guest buys a ticket there.'
+        : 'Now tap the base area to place the parking lot. Guests park there and walk to the ticket office.';
+    } else if (this.mode === 'explore' && paused && w.lifts.size > 0) {
       text = w.inSummer
         ? 'Paused for summer. Plan your projects, then start the clock.'
         : w.rules.money
@@ -392,6 +469,10 @@ class Game {
       if (unstaffed) {
         text = `${unstaffed.name} has no lift operator, so it’s closed. Hire one from the Staff tab.`;
         action = { label: 'Staff', act: 'open-staff' };
+      } else if ([...w.town.values()].some((b) => b.connected === false)) {
+        const b = [...w.town.values()].find((x) => x.connected === false);
+        text = `${b.name} has no path to it, so it’s closed. Draw a walking path from the base area to its door.`;
+        action = { label: 'Draw a path', act: 'draw-path' };
       } else if (w.stats.parkingFull && !w.inSummer) {
         text = `The parking lot is full: ${w.stats.parkingFull} guest${w.stats.parkingFull === 1 ? ' has' : 's have'} turned around today. Tap the lot to expand it.`;
         action = { label: 'Parking lot', act: 'open-parking' };
@@ -417,6 +498,11 @@ class Game {
       text = w.lifts.size === 0
         ? 'Build a lift first. Trails start at the top of a lift.'
         : 'Drag down from a lift top (white ring) or a trail. Lift your finger anytime to move the camera.';
+    } else if (this.mode === 'town' && this.placing === 'path') {
+      text = this.pathStart
+        ? 'Tap where this stretch ends. Build bends as several straight stretches. End at a building’s door (ring) to link it.'
+        : 'Tap where the path starts: in the base area (shaded), on a path, or at a building’s door.';
+      action = { label: 'Done', act: 'path-done' };
     } else if (this.mode === 'town') {
       const spec = BUILDINGS[this.placing];
       text = spec
@@ -450,6 +536,8 @@ class Game {
     if (this.mode === 'remove') return this.selectAt(sx, sy, true);
     if (this.mode === 'lift') return this.liftTap(sx, sy);
     if (this.mode === 'extend') return this.extendTap(sx, sy);
+    if (this.mode === 'setup') return this.setupTap(sx, sy);
+    if (this.mode === 'town' && this.placing === 'path') return this.pathTap(sx, sy);
     if (this.mode === 'town') return this.townTap(sx, sy);
     if (this.mode === 'trail') {
       const hit = this.groundAt(sx, sy);
@@ -830,6 +918,9 @@ class Game {
     }
     const t = this.world.terrain;
     if (inLot(lotRect(t, this.world.parking.tier, 0.5), p)) consider(-0.4, { kind: 'parking' });
+    if (inLot(officeRect(t.base.office, 0.8), p)) consider(-0.45, { kind: 'office' });
+    const onPath = pathAt(this.world, p, 1.3);
+    if (onPath) consider(onPath.d + 0.2, { kind: 'path', id: onPath.path.id });
     const stop = busStop(t);
     if (Math.hypot(p.x - stop.x, p.z - stop.z) < 2.5 && Object.keys(this.world.buses).length) consider(-0.4, { kind: 'parking' });
     const lodge = this.world.terrain.base.lodge;
@@ -858,7 +949,7 @@ class Game {
     this.follow = false;
     this.network.setHighlight(sel.kind === 'lift' || sel.kind === 'trail' ? sel : null);
     if (removing) {
-      if (sel.kind === 'lodge' || sel.kind === 'parking') return this.clearSelection();
+      if (sel.kind === 'lodge' || sel.kind === 'parking' || sel.kind === 'office') return this.clearSelection();
       return this.showRemoveCard(sel);
     }
     this.showInfoCard(true);
@@ -873,16 +964,18 @@ class Game {
 
   showRemoveCard(sel) {
     const w = this.world;
-    const thing = sel.kind === 'lift' ? w.lifts.get(sel.id) : sel.kind === 'building' ? w.town.get(sel.id) : w.trails.get(sel.id);
+    const thing =
+      sel.kind === 'lift' ? w.lifts.get(sel.id) : sel.kind === 'building' ? w.town.get(sel.id) : sel.kind === 'path' ? w.paths.get(sel.id) : w.trails.get(sel.id);
     if (!thing) return;
     const refund = Math.round((thing.buildCost || 0) * REMOVE_REFUND);
     let what = 'Skiers on it will walk back to the base.';
+    if (sel.kind === 'path') what = 'Buildings that only this path reaches will close.';
     if (sel.kind === 'building') {
       const spec = BUILDINGS[thing.type];
       what = spec.beds ? `${spec.beds} staff lose their beds.` : 'Guests inside head back out.';
     }
     this.hud.showCard(
-      `<h2>Remove ${esc(thing.name)}?</h2><div class="sub">${what}${this.world.rules.money ? ` You get ${money(refund)} back from salvage.` : ''}</div>`,
+      `<h2>Remove ${esc(thing.name || 'this walking path')}?</h2><div class="sub">${what}${this.world.rules.money ? ` You get ${money(refund)} back from salvage.` : ''}</div>`,
       [
         { label: 'Keep it', kind: 'ghost', onClick: () => this.clearSelection() },
         {
@@ -891,9 +984,10 @@ class Game {
           onClick: () => {
             if (sel.kind === 'lift') this.world.removeLift(sel.id);
             else if (sel.kind === 'building') this.world.removeBuilding(sel.id);
+            else if (sel.kind === 'path') this.world.removePath(sel.id);
             else this.world.removeTrail(sel.id);
             this.clearSelection();
-            this.hud.toast(`${thing.name} removed.`);
+            this.hud.toast(`${thing.name || 'Path'} removed.`);
             this.updateHint();
           },
         },
@@ -937,12 +1031,18 @@ class Game {
       body = this.lodgeCard();
     } else if (sel.kind === 'parking') {
       body = this.parkingCard();
+    } else if (sel.kind === 'office') {
+      body = this.officeCard();
+    } else if (sel.kind === 'path') {
+      const path = this.world.paths.get(sel.id);
+      if (!path) return this.clearSelection();
+      body = `<h2>Walking path</h2><div class="sub">${m(path.length)} · Guests walk to town buildings along paths. Remove it with the Remove tool.</div>`;
     } else if (sel.kind === 'building') {
       const b = this.world.town.get(sel.id);
       if (!b) return this.clearSelection();
       body = this.buildingCard(b);
     }
-    if (fresh) this.hud.showCard(body, buttons, { actions: this.actionsFor(sel), rename: () => this.renameSelection() });
+    if (fresh) this.hud.showCard(body, buttons, { actions: this.actionsFor(sel), rename: sel.kind === 'path' ? null : () => this.renameSelection() });
     else this.hud.updateCardBody(body);
   }
 
@@ -967,6 +1067,11 @@ class Game {
   actionsFor(sel) {
     if (sel.kind === 'skier') return '';
     if (sel.kind === 'building') return this.buildingActions(sel);
+    if (sel.kind === 'path') return '';
+    if (sel.kind === 'office') {
+      return `<div class="upgrade"><div class="what"><b>Lift ticket</b><small>${this.world.rules.money ? `${money(this.world.ticketPrice)} a day. ` : ''}Set prices in the resort panel.</small></div>
+        <button class="buy" data-act="open-money">Prices</button></div>`;
+    }
     const w = this.world;
     let html = '';
     if (sel.kind === 'trail') {
@@ -1073,6 +1178,24 @@ class Game {
     }
     if (act === 'extend' && sel?.kind === 'lift') return this.startExtend(sel.id);
     if (act === 'town-picker') return this.showTownPicker();
+    if (act === 'draw-path') {
+      if (this.resortOpen) this.closeResort();
+      this.setMode('town');
+      this.placing = 'path';
+      this.hud.hideCard();
+      this.updateHint();
+      return;
+    }
+    if (act === 'path-done') {
+      this.pathStart = null;
+      this.overlays.clear();
+      return this.showTownPicker();
+    }
+    if (act === 'open-money') {
+      this.resortTab = 'money';
+      this.clearSelection();
+      return this.openResort();
+    }
     if (act === 'open-parking') {
       if (this.mode !== 'explore') this.setMode('explore');
       return this.select({ kind: 'parking' });
@@ -1098,6 +1221,7 @@ class Game {
     }
     if (act === 'pick-building') {
       this.placing = data.type;
+      this.pathStart = null;
       this.hud.hideCard();
       this.overlays.clear();
       this.updateHint();
@@ -1334,6 +1458,91 @@ class Game {
       ${full ? `<div class="warn">${full} guest${full === 1 ? '' : 's'} couldn’t get a seat today.</div>` : ''}`;
   }
 
+  /** Path drawing: tap a start on the network, then the end of each straight stretch. */
+  pathTap(sx, sy) {
+    const w = this.world;
+    const p = this.groundAt(sx, sy);
+    if (!p) return;
+    if (!this.pathStart) {
+      const start = snapPathPoint(w, p);
+      if (start.kind === 'free') return this.hud.toast('Start in the base area (shaded), on a path, or at a building’s door.', 'error');
+      this.pathStart = start;
+      this.overlays.showPathStart(start);
+      this.hud.hideCard();
+      this.updateHint();
+      return;
+    }
+    const plan = w.planPath(this.pathStart, p);
+    this.overlays.showPathPlan(plan);
+    if (!plan.ok) {
+      this.hud.showCard(`<h2>Walking path</h2><div class="warn">${esc(plan.error)}</div>`, [
+        {
+          label: 'Start again',
+          kind: 'ghost',
+          onClick: () => {
+            this.pathStart = null;
+            this.overlays.clear();
+            this.hud.hideCard();
+            this.updateHint();
+          },
+        },
+      ]);
+      return;
+    }
+    const door = plan.b.kind === 'door' ? w.town.get(plan.b.id) : plan.a.kind === 'door' ? w.town.get(plan.a.id) : null;
+    this.hud.showCard(
+      `<h2>Build this stretch?</h2>
+       <div class="row"><span>Length</span><b>${m(plan.length)}</b></div>
+       ${w.rules.money ? `<div class="row"><span>Cost</span><b>${money(plan.cost)}</b></div>` : ''}
+       ${door ? `<div class="sub">Reaches the door of ${esc(door.name)}.</div>` : ''}
+       ${this.affordNote(plan.cost)}`,
+      [
+        {
+          label: 'Move the end',
+          kind: 'ghost',
+          onClick: () => {
+            this.hud.hideCard();
+            this.overlays.showPathStart(this.pathStart);
+          },
+        },
+        {
+          label: w.rules.money ? `Build · ${money(plan.cost)}` : 'Build',
+          kind: 'primary',
+          onClick: () => {
+            const res = w.addPath(plan.a, plan.b);
+            if (!res.ok) return this.hud.toast(res.error, 'error');
+            this.hud.hideCard();
+            const linked = door && w.town.get(door.id)?.connected;
+            if (linked) {
+              this.hud.toast(`${door.name} is linked up!`, 'good');
+              this.pathStart = null;
+              this.overlays.clear();
+            } else {
+              // Keep going from the end of this stretch.
+              this.pathStart = snapPathPoint(w, plan.b);
+              this.overlays.showPathStart(this.pathStart);
+              if (door) this.hud.toast('Path built. Now link it back to the base area.');
+            }
+            this.updateHint();
+          },
+        },
+      ],
+    );
+  }
+
+  officeCard() {
+    const w = this.world;
+    const s = w.stats;
+    const sold = Math.max(0, (s.visitors || 0) - (s.passVisits || 0));
+    return `<h2>${esc(w.officeName || 'Ticket office')}</h2>
+      <div class="sub">${w.officeName ? 'Ticket office · ' : ''}Every guest without a season pass buys a lift ticket here on the way in.</div>
+      <div class="stats">
+        <div class="stat"><b>${w.inSummer ? '–' : sold}</b><span>Tickets today</span></div>
+        <div class="stat"><b>${w.rules.money ? money(w.ticketPrice) : 'Free'}</b><span>Price</span></div>
+        <div class="stat"><b>${w.inSummer ? '–' : s.passVisits || 0}</b><span>Pass holders</span></div>
+      </div>`;
+  }
+
   parkingCard() {
     const w = this.world;
     const P = w.parking;
@@ -1413,6 +1622,7 @@ class Game {
       rows += `<div class="row"><span>Service staff</span><b>${spec.staff}</b></div>`;
       if (b.staffed === false) rows += `<div class="warn">Closed: not enough service staff. The lodge is served first, then the town in the order it was built.</div>`;
     }
+    if (b.connected === false) rows = `<div class="warn">Closed: no walking path links its door to the base area. Draw one with Town, then Walking path.</div>${rows}`;
     if (w.inSummer && !spec.beds && b.type !== 'inn') rows += '<div class="sub">Quiet until opening day.</div>';
     return `<h2>${esc(b.name)}</h2>
       <div class="sub">${b.name !== spec.name ? `${esc(spec.name)} · ` : ''}${esc(spec.blurb)}</div>
@@ -1422,11 +1632,14 @@ class Game {
   buildingActions(sel) {
     const b = this.world.town.get(sel.id);
     if (!b) return '';
+    const link = b.connected === false
+      ? `<div class="upgrade"><div class="what"><b>Walking path</b><small>Link its door to the base area so it can open.</small></div><button class="buy" data-act="draw-path">Draw</button></div>`
+      : '';
     const spec = BUILDINGS[b.type];
     const role = spec.beds ? null : b.type === 'school' ? 'instructor' : spec.staff ? 'service' : null;
-    if (!role) return '';
+    if (!role) return link;
     const n = staffOf(this.world, role).length;
-    return `<div class="upgrade"><div class="what"><b>${esc(ROLES[role].plural)}</b><small>You have ${n}. ${esc(ROLES[role].blurb)}</small></div>
+    return `${link}<div class="upgrade"><div class="what"><b>${esc(ROLES[role].plural)}</b><small>You have ${n}. ${esc(ROLES[role].blurb)}</small></div>
       <button class="buy" data-act="open-staff">Staff</button></div>`;
   }
 
@@ -1438,6 +1651,9 @@ class Game {
     const premium = w.seasonsOn && !w.inSummer && w.rules.money;
     let html = `<h2>Build in town</h2>
       <div class="sub">Staff housing, shops, food and lodging go on the flat valley floor below the base (shaded blue).${premium ? ' Building in winter costs more.' : ''}</div>`;
+    html += `<div class="section-title">Paths</div>
+      <div class="upgrade"><div class="what"><b>Walking path</b><small>Guests and staff reach town buildings on foot. A building opens once a path links its door (ring) to the base area.${w.rules.money ? ` ${money(PATH_COST)} per 10 m.` : ''}</small></div>
+        <button class="buy" data-act="pick-building" data-type="path">Draw</button></div>`;
     let group = null;
     for (const type of BUILDING_ORDER) {
       const spec = BUILDINGS[type];
@@ -1505,6 +1721,14 @@ class Game {
             let msg = `${b.name} built!`;
             if (spec.staff && !b.staffed) msg += ' Hire service staff to open it.';
             else if (type === 'school') msg += ' Hire instructors to teach.';
+            if (!b.connected) {
+              // Straight on to linking it up.
+              this.hud.toast(`${b.name} built! Now draw a walking path from the base area to its door.`, 'good', 4200);
+              this.placing = 'path';
+              this.pathStart = null;
+              this.updateHint();
+              return;
+            }
             this.hud.toast(msg, 'good', 3600);
             this.placing = null;
             this.setMode('explore');
@@ -1576,6 +1800,8 @@ class Game {
          <li><span><b>Seasons:</b> summer is for building (no skiers, cheaper construction, big projects). Winter is ${WINTER_DAYS} ski days with holiday crowds. Season passes go on sale on opening day.</span></li>
          <li><span><b>Weather:</b> storms bring powder days (and wind holds on high lifts), warm spells bring slush and then ice. Groom to fix ice and moguls; install <b>snowmaking</b> on trails for thin years. The lift ticket’s <b>Snow</b> tab has the snow report.</span></li>
          <li><span><b>Town:</b> build staff housing, a rental shop, ski school, café, après bar, ice rink and an inn on the valley floor. Hire lift operators, groomers, snowmakers, instructors and service staff from the lift ticket’s <b>Staff</b> tab. Your first ${FREE_STAFF} staff find their own place to live; hire more and everyone needs a bed in town, or they work slowly and quit.</span></li>
+         <li><span><b>Walking paths:</b> in Town, draw paths from the base area to each building’s door. A building with no path stays closed.</span></li>
+         <li><span>Turn the view 45° either way with the arrows on the right (or Q and E).</span></li>
          <li><span><b>Parking:</b> most guests drive, and a full lot turns late arrivals around. Tap the lot to expand it. Research <b>bus contracts</b> to run bus lines: riders need no parking, and buses bring a few more guests.</span></li>
          <li><span>Your resort <b>saves itself</b> every evening. Save any time from the menu; pick it up again from <b>Load game</b>.</span></li>
        </ol>
@@ -1623,7 +1849,7 @@ class Game {
       this.world.speed = prevSpeed;
       after?.();
     };
-    const what = { resort: 'your resort', lift: 'this lift', trail: 'this trail', lodge: 'the lodge', skier: 'this guest', building: 'this building', staff: 'this staff member', parking: 'the parking lot' }[target.kind];
+    const what = { resort: 'your resort', lift: 'this lift', trail: 'this trail', lodge: 'the lodge', skier: 'this guest', building: 'this building', staff: 'this staff member', parking: 'the parking lot', office: 'the ticket office' }[target.kind];
     this.hud.showModal(
       `<h2>Rename ${esc(what)}</h2>
        <label class="field-label" for="rename-input">New name</label>
@@ -1653,6 +1879,7 @@ class Game {
     else if (sel.kind === 'skier') current = w.guests.get(sel.id)?.name;
     else if (sel.kind === 'building') current = w.town.get(sel.id)?.name;
     else if (sel.kind === 'parking') current = w.parking.name || PARKING_TIERS[w.parking.tier].name;
+    else if (sel.kind === 'office') current = w.officeName || 'Ticket office';
     this.renameDialog(sel, current || '', () => {
       if (this.selection === sel) this.showInfoCard(true);
     });
@@ -2097,6 +2324,7 @@ class Game {
     this.skiersView.update(selectedSkier);
     this.overlays.updateMarkers(this.mode);
     this.edgeScroll(dt);
+    this.view.stepTurn(dt);
     this.snow.update(dt);
     // Summer months fly by: keep the light at a steady early afternoon.
     this.view.setTimeOfDay(w.inSummer ? 13 * 60 : w.minutes);

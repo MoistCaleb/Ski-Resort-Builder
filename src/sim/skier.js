@@ -8,6 +8,8 @@ import { LIFTS_CLOSE, LIFTS_OPEN } from './clock.js';
 import { WEATHER, surfaceEffect, trackRun, trailSurface, weatherMood } from './weather.js';
 import { BUILDINGS, doorOf, openBuildings } from './town.js';
 import { busStop, carSpot } from './transport.js';
+import { officeDoor } from './site.js';
+import { routeTo } from './paths.js';
 
 const WALK_SPEED = 1.5;
 const HIKE_SPEED = 1.0;
@@ -113,6 +115,16 @@ function moveToward(world, skier, tx, tz, speed, dt) {
   return false;
 }
 
+/** Walk any waypoints (a path through town) first, then to the target. True on arrival. */
+function walkRoute(world, skier, speed, dt) {
+  if (skier.route?.length) {
+    const p = skier.route[0];
+    if (moveToward(world, skier, p.x, p.z, speed, dt)) skier.route.shift();
+    return false;
+  }
+  return moveToward(world, skier, skier.target.x, skier.target.z, speed, dt);
+}
+
 function plaza(world) {
   const lodge = world.terrain.base.lodge;
   return { x: lodge.x + 5, z: lodge.z + 5 };
@@ -126,23 +138,44 @@ function homeSpot(world, skier) {
     return { x: stop.x + rng.range(-1.2, 1.2), z: stop.z + rng.range(-1.2, 1.2) };
   }
   if (skier.arrivedBy === 'inn') {
-    const inn = [...world.town.values()].find((b) => b.type === 'inn');
+    const inn = homeInn(world);
     if (inn) {
       const door = doorOf(inn);
-      return { x: door.x + rng.range(-1, 1), z: door.z + rng.range(-1, 1) };
+      return { x: door.x + rng.range(-0.5, 0.5), z: door.z + rng.range(-0.5, 0.5) };
     }
   }
   if (!skier.car) skier.car = carSpot(world, rng);
   return { ...skier.car };
 }
 
+function homeInn(world) {
+  return [...world.town.values()].find((b) => b.type === 'inn' && b.connected !== false) || null;
+}
+
+/** The path walk from the inn's door to the base area (or back), for inn guests. */
+function innRoute(world, skier, outbound) {
+  const inn = skier.arrivedBy === 'inn' && homeInn(world);
+  if (!inn) return [];
+  const r = routeTo(world, inn);
+  r.pop(); // the door itself
+  return outbound ? r.reverse() : r;
+}
+
 export function placeAtBase(world, skier) {
   const home = homeSpot(world, skier);
   skier.x = home.x;
   skier.z = home.z;
+  skier.route = innRoute(world, skier, true);
   skier.y = world.terrain.heightAt(skier.x, skier.z);
+  // Everyone without a season pass stops at the ticket office first.
   const pz = plaza(world);
-  skier.target = { x: pz.x + world.rng.range(-3, 3), z: pz.z + world.rng.range(-3, 3) };
+  if (skier.paid) {
+    const door = officeDoor(world.terrain);
+    skier.toOffice = true;
+    skier.target = { x: door.x + world.rng.range(-1.2, 1.2), z: door.z + world.rng.range(-1.2, 1.2) };
+  } else {
+    skier.target = { x: pz.x + world.rng.range(-3, 3), z: pz.z + world.rng.range(-3, 3) };
+  }
   skier.state = 'arriving';
   skier.pose = 'walk';
 }
@@ -180,7 +213,11 @@ function startVisit(world, skier, b, kind, minutes, then) {
   skier.state = 'visiting';
   skier.pose = 'walk';
   skier.visit = { id: b.id, kind, minutes, then, phase: 'walk' };
-  skier.target = { x: door.x + world.rng.range(-1, 1), z: door.z + world.rng.range(-1, 1) };
+  // Along the path from the base area to the door.
+  const route = routeTo(world, b);
+  route.pop();
+  skier.route = route;
+  skier.target = { x: door.x + world.rng.range(-0.6, 0.6), z: door.z + world.rng.range(-0.6, 0.6) };
   const line = {
     rental: `Picking up rental skis at ${b.name}.`,
     lesson: `Off to a lesson at ${b.name}!`,
@@ -234,7 +271,7 @@ function updateVisit(world, skier, dt, dMin) {
     return;
   }
   if (v.phase === 'walk') {
-    if (moveToward(world, skier, skier.target.x, skier.target.z, TOWN_SPEED, dt)) {
+    if (walkRoute(world, skier, TOWN_SPEED, dt)) {
       v.phase = 'inside';
       skier.timer = v.minutes;
       skier.pose = 'hidden';
@@ -244,12 +281,16 @@ function updateVisit(world, skier, dt, dMin) {
     if (skier.timer <= 0) {
       finishVisit(world, skier, b, v.kind);
       skier.pose = 'walk';
+      // Back along the path to the base area.
+      const back = routeTo(world, b);
+      back.pop();
+      skier.route = back.reverse();
       if (v.then === 'home') return goHome(world, skier, false);
       v.phase = 'back';
       const pz = plaza(world);
       skier.target = { x: pz.x + world.rng.range(-3, 3), z: pz.z + world.rng.range(-3, 3) };
     }
-  } else if (moveToward(world, skier, skier.target.x, skier.target.z, TOWN_SPEED, dt)) {
+  } else if (walkRoute(world, skier, TOWN_SPEED, dt)) {
     skier.state = 'base';
     skier.visit = null;
   }
@@ -371,6 +412,8 @@ function goHome(world, skier, apres = true) {
   skier.state = 'leaving';
   skier.pose = 'walk';
   skier.target = homeSpot(world, skier);
+  // Leaving from town: back along the path first. Inn guests walk the path home.
+  skier.route = [...(skier.route || []), ...innRoute(world, skier, false)];
 }
 
 function startTrail(world, skier, trailId, s, fromRun = false) {
@@ -560,8 +603,15 @@ export function updateSkier(world, skier, dt, dMin) {
 
   switch (skier.state) {
     case 'arriving': {
-      if (moveToward(world, skier, skier.target.x, skier.target.z, WALK_SPEED, dt)) {
-        skier.state = 'base';
+      if (walkRoute(world, skier, WALK_SPEED, dt)) {
+        if (skier.toOffice) {
+          // Ticket bought: on to the lifts.
+          skier.toOffice = false;
+          const pz = plaza(world);
+          skier.target = { x: pz.x + world.rng.range(-3, 3), z: pz.z + world.rng.range(-3, 3) };
+        } else {
+          skier.state = 'base';
+        }
       }
       break;
     }
@@ -680,7 +730,7 @@ export function updateSkier(world, skier, dt, dMin) {
       }
       break;
     case 'leaving':
-      if (moveToward(world, skier, skier.target.x, skier.target.z, WALK_SPEED, dt)) skier.state = 'gone';
+      if (walkRoute(world, skier, WALK_SPEED, dt)) skier.state = 'gone';
       break;
     case 'visiting':
       updateVisit(world, skier, dt, dMin);
@@ -781,7 +831,8 @@ export function describeSkier(world, skier) {
   const lift = skier.liftId ? world.lifts.get(skier.liftId) : null;
   switch (skier.state) {
     case 'arriving':
-      return 'Just arrived, walking from the parking lot';
+      if (skier.toOffice) return 'Off to the ticket office';
+      return skier.arrivedBy === 'bus' ? 'Off the bus, heading for the lifts' : skier.arrivedBy === 'inn' ? 'Walking over from the inn' : 'Heading for the lifts';
     case 'idle':
       return 'Waiting for the lifts to open';
     case 'base':

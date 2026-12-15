@@ -122,16 +122,26 @@ export function carSpot(world, rng) {
 
 // ---------------------------------------------------------------- buses
 
-/** The bus stop: beside the road where it meets the lot. */
-export function busStop(terrain) {
-  const c = toUV(terrain.base.parking.x, terrain.base.parking.z);
-  return fromUV(c.u + 8.8, c.v - 4.4);
+/** The start of the road and its direction out, for the bus stop. */
+function roadStart(terrain) {
+  const road = terrain._busRoad || (terrain._busRoad = roadPoints(terrain));
+  const a = road[0];
+  const b = road[1];
+  const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+  return { x: a.x, z: a.z, dx: (b.x - a.x) / len, dz: (b.z - a.z) / len };
 }
 
-/** Where buses pull in: the end of the road. */
+/** The bus stop: beside the road where it meets the lot. */
+export function busStop(terrain) {
+  const r = roadStart(terrain);
+  // Off to the left of the way out, clear of the bay.
+  return { x: r.x + r.dx * 2.8 - r.dz * 4.4, z: r.z + r.dz * 2.8 + r.dx * 4.4 };
+}
+
+/** Where buses pull in: the start of the road. */
 export function busBay(terrain) {
-  const c = toUV(terrain.base.parking.x, terrain.base.parking.z);
-  return fromUV(c.u + 9.5, c.v - 0.9);
+  const r = roadStart(terrain);
+  return { x: r.x + r.dx * 3.5 - r.dz * 0.9, z: r.z + r.dz * 3.5 + r.dx * 0.9, heading: Math.atan2(-r.dx, -r.dz) };
 }
 
 export function busRunning(world) {
@@ -206,7 +216,7 @@ export function busPose(terrain, lineIndex, minutes) {
   const road = terrain._busRoad || (terrain._busRoad = roadPoints(terrain));
   if (leg.dir === 0) {
     const bay = busBay(terrain);
-    return { x: bay.x, z: bay.z, heading: Math.atan2(-1, -1), parked: true };
+    return { x: bay.x, z: bay.z, heading: bay.heading, parked: true };
   }
   // Ease in and out so the bus slows down at the stop.
   const e = leg.dir === 1 ? 1 - (1 - leg.f) ** 2 : leg.f * leg.f;

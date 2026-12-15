@@ -4,11 +4,14 @@ import * as THREE from 'three';
 
 const AZIMUTH = Math.PI / 4; // camera looks from the valley corner up at the mountain
 const ELEVATION = (34 * Math.PI) / 180;
-export const CAMERA_DIR = new THREE.Vector3(
-  Math.sin(AZIMUTH) * Math.cos(ELEVATION),
-  Math.sin(ELEVATION),
-  Math.cos(AZIMUTH) * Math.cos(ELEVATION),
-).normalize();
+/** The camera can turn one 45° step either way from the main angle. */
+export const YAW_STEP = Math.PI / 4;
+
+function cameraDir(yaw, out = new THREE.Vector3()) {
+  const a = AZIMUTH + yaw;
+  return out.set(Math.sin(a) * Math.cos(ELEVATION), Math.sin(ELEVATION), Math.cos(a) * Math.cos(ELEVATION)).normalize();
+}
+export const CAMERA_DIR = cameraDir(0);
 
 // Light through the day: [minutes, sky top, sky horizon, sun color, sun intensity, ambient intensity]
 const SKY = [
@@ -37,6 +40,9 @@ export class SceneView {
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 2000);
     this.target = new THREE.Vector3(worldSize * 0.55, 14, worldSize * 0.55);
     this.zoom = 1;
+    this.yaw = 0; // current turn from the main angle (radians)
+    this.yawGoal = 0; // -1, 0 or 1 steps
+    this._dir = cameraDir(0);
     this.minZoom = 0.85;
     this.maxZoom = 9 * (worldSize / 160);
 
@@ -99,10 +105,33 @@ export class SceneView {
     cam.right = halfW;
     cam.top = halfH - shift;
     cam.bottom = -halfH - shift;
-    cam.position.copy(this.target).addScaledVector(CAMERA_DIR, 600);
+    cameraDir(this.yaw, this._dir);
+    cam.position.copy(this.target).addScaledVector(this._dir, 600);
     cam.lookAt(this.target);
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();
+  }
+
+  /** Turn one step left (-1) or right (+1), up to one step from the main angle. Returns the new step. */
+  turn(dir) {
+    this.yawGoal = Math.max(-1, Math.min(1, this.yawGoal + dir));
+    return this.yawGoal;
+  }
+
+  /** Ease the camera toward its goal angle. True while turning. */
+  stepTurn(dt) {
+    const goal = this.yawGoal * YAW_STEP;
+    if (Math.abs(goal - this.yaw) < 1e-4) {
+      if (this.yaw !== goal) {
+        this.yaw = goal;
+        this.updateCamera();
+      }
+      return false;
+    }
+    this.yaw += (goal - this.yaw) * Math.min(1, dt * 9);
+    if (Math.abs(goal - this.yaw) < 0.002) this.yaw = goal;
+    this.updateCamera();
+    return true;
   }
 
   /** World units per screen pixel at the current zoom. */

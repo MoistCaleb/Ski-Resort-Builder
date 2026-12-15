@@ -140,7 +140,7 @@ The valley below the mountain, competing for limited flat land and budget with p
 
 ## 13. Look & feel
 
-- **Fixed-angle** isometric camera with pinch to zoom and drag to pan; no rotation. Mountains are generated and lit so the skiable face points toward the camera, and trees and buildings fade out when they hide a skier or a trail.
+- **Mostly fixed** isometric camera with pinch to zoom and drag to pan. It can swing 45° left or right of the main angle, no further. Mountains are generated and lit so the skiable face points toward the camera, and trees and buildings fade out when they hide a skier or a trail.
 - Low-poly, soft colors, warm lighting at dusk, snow particles, little skiers with visible personality.
 - Calm, cozy music; ambient lift and wind sounds.
 

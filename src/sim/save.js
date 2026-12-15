@@ -4,6 +4,7 @@
 import { World } from './world.js';
 import { Rng } from './rng.js';
 import { assignStaff, staffForOldSave } from './staff.js';
+import { connectBuilding, refreshPaths } from './paths.js';
 
 export const SAVE_VERSION = 4;
 
@@ -58,6 +59,7 @@ export function serializeWorld(world) {
       research: { done: [...world.research.done], active: world.research.active },
       milestones: [...world.milestones],
       lodge: world.lodge,
+      site: { office: world.terrain.base.office, parking: world.terrain.base.parking, setup: world.setup || null, officeName: world.officeName || '' },
       parking: world.parking,
       buses: world.buses,
       totals: world.totals,
@@ -71,6 +73,7 @@ export function serializeWorld(world) {
     lifts: [...world.lifts.values()],
     trails: [...world.trails.values()].map((t) => copy(t, TRAIL_SKIP)),
     town: [...world.town.values()],
+    paths: [...world.paths.values()],
     guests: [...world.guests.values()].map((g) => GUEST_FIELDS.map((f) => g[f] ?? null)),
     skiers: [...world.skiers.values()].map((s) => ({ ...s, guest: s.guest.id })),
   };
@@ -115,9 +118,17 @@ export function loadWorld(data) {
   const world = new World(data.seed, { mapType: data.mapType, rules, resortName: data.resortName, hemisphere: data.hemisphere });
   const s = data.state;
 
+  // Where the ticket office and parking lot were placed (older saves keep the defaults).
+  if (s.site) {
+    if (s.site.office) world.terrain.base.office = { ...s.site.office };
+    if (s.site.parking) world.terrain.base.parking = { ...s.site.parking };
+    world.setup = s.site.setup || null;
+    world.officeName = s.site.officeName || '';
+  }
   world.lifts = new Map(data.lifts.map((l) => [l.id, { ...l }]));
   world.trails = new Map(data.trails.map((t) => [t.id, { ...t, skiing: 0, crowd: 0 }]));
   world.town = new Map((data.town || []).map((b) => [b.id, { ...b }]));
+  world.paths = new Map((data.paths || []).map((p) => [p.id, { ...p, a: { ...p.a }, b: { ...p.b } }]));
   world.guests = new Map();
   for (const row of data.guests) {
     const g = {};
@@ -178,6 +189,9 @@ export function loadWorld(data) {
     lift.queue = (lift.queue || []).filter((id) => world.skiers.has(id));
     lift.chairs = (lift.chairs || []).map((c) => c.filter((id) => world.skiers.has(id)));
   }
+  // Saves from before walking paths: link every building to the base area.
+  if (!data.paths) for (const b of world.town.values()) connectBuilding(world, b);
+  refreshPaths(world);
   // Saves from before staff: hire a crew for what's built, with time to build beds.
   if (s.staff) world.staff = { ...s.staff, list: s.staff.list.map((p) => ({ ...p })) };
   else staffForOldSave(world);

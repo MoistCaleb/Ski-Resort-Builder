@@ -3,7 +3,10 @@
 import * as THREE from 'three';
 import { LIFT_TYPES, buildPath, localSlopes, resample, cablePoint } from '../sim/network.js';
 import { ribbonGeometry, slopeColor } from './networkView.js';
-import { BUILDINGS } from '../sim/town.js';
+import { BUILDINGS, doorOf, fromUV, toUV, roadPoints } from '../sim/town.js';
+import { LOT_DEPTH, PARKING_TIERS } from '../sim/transport.js';
+import { OFFICE } from '../sim/site.js';
+import { PATH_WIDTH } from '../sim/paths.js';
 
 export class Overlays {
   constructor(world, scene) {
@@ -85,6 +88,80 @@ export class Overlays {
     edge.rotation.y = Math.PI / 4;
     edge.renderOrder = 23;
     this.group.add(lot, edge);
+  }
+
+  /** A flat box in the rotated frame (w across, d toward the camera), green or red. */
+  _box(x, z, w, d, ok, h = 1.2) {
+    const t = this.world.terrain;
+    const color = ok ? '#3fbf6a' : '#e5484d';
+    const box = new THREE.Mesh(
+      new THREE.BoxGeometry(w, h, d),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45, depthTest: false }),
+    );
+    box.position.set(x, t.heightAt(x, z) + h / 2, z);
+    box.rotation.y = Math.PI / 4;
+    box.renderOrder = 22;
+    const edge = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(w, h, d)), new THREE.LineBasicMaterial({ color: '#ffffff', depthTest: false }));
+    edge.position.copy(box.position);
+    edge.rotation.y = Math.PI / 4;
+    edge.renderOrder = 23;
+    this.group.add(box, edge);
+  }
+
+  /** Setup: where the ticket office would go. */
+  showOffice(plan) {
+    this.clear();
+    this._box(plan.x, plan.z, OFFICE.w, OFFICE.d, plan.ok, 2.4);
+  }
+
+  /** Setup: the parking lot, the room it grows into (dashed), and the road out. */
+  showParking(plan) {
+    this.clear();
+    const t = this.world.terrain;
+    this._box(plan.x, plan.z, PARKING_TIERS[0].w, LOT_DEPTH, plan.ok, 0.6);
+    const c = toUV(plan.x, plan.z);
+    const W = PARKING_TIERS[PARKING_TIERS.length - 1].w / 2;
+    const D = LOT_DEPTH / 2;
+    const corners = [[-D, -W], [-D, W], [D, W], [D, -W], [-D, -W]].map(([du, dv]) => {
+      const p = fromUV(c.u + du, c.v + dv);
+      return new THREE.Vector3(p.x, t.heightAt(p.x, p.z) + 0.4, p.z);
+    });
+    this._dash(corners);
+    if (plan.ok && plan.road) this._dash(plan.road.map((p) => new THREE.Vector3(p.x, t.heightAt(p.x, p.z) + 0.4, p.z)));
+  }
+
+  /** Path drawing: the start ring, and the stretch to the next tap. */
+  showPathStart(p) {
+    this.clear();
+    this.handle = this._ring(p.x, p.z, '#ffffff', 1.8);
+    this.group.add(this.handle);
+  }
+
+  showPathPlan(plan) {
+    this.clear();
+    const t = this.world.terrain;
+    const a = plan.a;
+    const b = plan.b;
+    const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+    const nx = ((b.z - a.z) / len) * (PATH_WIDTH / 2);
+    const nz = (-(b.x - a.x) / len) * (PATH_WIDTH / 2);
+    const steps = Math.max(1, Math.ceil(len / 1.5));
+    const pos = [];
+    for (let k = 0; k < steps; k++) {
+      const p0 = { x: a.x + ((b.x - a.x) * k) / steps, z: a.z + ((b.z - a.z) * k) / steps };
+      const p1 = { x: a.x + ((b.x - a.x) * (k + 1)) / steps, z: a.z + ((b.z - a.z) * (k + 1)) / steps };
+      const v = (p, s) => [p.x + nx * s, t.heightAt(p.x + nx * s, p.z + nz * s) + 0.25, p.z + nz * s];
+      const A = v(p0, -1);
+      const B = v(p0, 1);
+      const C = v(p1, 1);
+      const D = v(p1, -1);
+      pos.push(...A, ...B, ...C, ...A, ...C, ...D);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: plan.ok ? '#3fbf6a' : '#e5484d', transparent: true, opacity: 0.85, depthTest: false, side: THREE.DoubleSide }));
+    mesh.renderOrder = 22;
+    this.group.add(mesh, this._ring(a.x, a.z, '#ffffff', 1.4), this._ring(b.x, b.z, plan.ok ? '#ffffff' : '#e5484d', 1.4));
   }
 
   /** Soft shading over the base area, where guests can walk. */
@@ -220,13 +297,26 @@ export class Overlays {
         this.markers.remove(c);
         if (c !== this.baseArea && c !== this.townLand) c.geometry?.dispose();
       }
-      if (mode === 'lift' || mode === 'trail') {
+      if (mode === 'lift' || mode === 'trail' || mode === 'setup' || mode === 'town') {
         this.baseArea = this.baseArea || this._buildBaseArea();
         this.markers.add(this.baseArea);
       }
       if (mode === 'town') {
         this.townLand = this.townLand || this._buildTownLand();
         this.markers.add(this.townLand);
+      }
+      if (mode === 'town') {
+        // Every building's door: green when a path links it up, red when it doesn't.
+        for (const b of world.town.values()) {
+          const door = doorOf(b);
+          const ring = new THREE.Mesh(
+            new THREE.RingGeometry(0.9, 1.3, 24).rotateX(-Math.PI / 2),
+            new THREE.MeshBasicMaterial({ color: b.connected === false ? '#e5484d' : '#3fbf6a', transparent: true, opacity: 0.95, depthTest: false }),
+          );
+          ring.position.set(door.x, world.terrain.heightAt(door.x, door.z) + 0.3, door.z);
+          ring.renderOrder = 15;
+          this.markers.add(ring);
+        }
       }
       if (mode === 'trail') {
         for (const lift of world.lifts.values()) {
@@ -242,7 +332,7 @@ export class Overlays {
       this.markerMode = mode;
     }
     const pulse = 1 + Math.sin(performance.now() / 260) * 0.12;
-    for (const m of this.markers.children) if (m !== this.baseArea) m.scale.setScalar(pulse);
+    for (const m of this.markers.children) if (m !== this.baseArea && m !== this.townLand) m.scale.setScalar(pulse);
     if (this.handle) this.handle.scale.setScalar(1 + Math.sin(performance.now() / 200) * 0.18);
   }
 }

@@ -118,22 +118,30 @@ export function fromUV(u, v) {
   return { x: (u + v) * S2, z: (u - v) * S2 };
 }
 
-/** The access road's centerline, as points (the same curve baseView draws). */
+/**
+ * The access road's centerline, as points: from the front of the parking lot out to
+ * the valley corner of the map, with a gentle S-bend so it reads as a road.
+ */
 export function roadPoints(terrain) {
-  const start = terrain.base.parking.x + 6;
-  const end = terrain.size - 0.5;
+  const P = terrain.base.parking;
+  const c = toUV(P.x, P.z);
+  const a = fromUV(c.u + 6, c.v);
+  const b = { x: terrain.size - 0.5, z: terrain.size - 0.5 };
+  const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+  // Perpendicular to the way out, for the bend.
+  const nx = (b.z - a.z) / len;
+  const nz = -(b.x - a.x) / len;
   const pts = [];
-  const steps = Math.max(2, Math.ceil((end - start) / 2));
+  const steps = Math.max(2, Math.ceil(len / 2.8));
   for (let k = 0; k <= steps; k++) {
     const t = k / steps;
-    const d = start + (end - start) * t;
-    const wiggle = Math.sin(t * Math.PI * 2) * 5 * t;
-    pts.push({ x: d + wiggle, z: d - wiggle });
+    const wiggle = Math.sin(t * Math.PI * 2) * 7 * t;
+    pts.push({ x: a.x + (b.x - a.x) * t + nx * wiggle, z: a.z + (b.z - a.z) * t + nz * wiggle });
   }
   return pts;
 }
 
-function distToPolyline(pts, x, z) {
+export function distToPolyline(pts, x, z) {
   let best = Infinity;
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1];
@@ -231,5 +239,5 @@ export function doorOf(b) {
 
 /** Staffed, finished buildings of a type. */
 export function openBuildings(world, type) {
-  return [...(world.town?.values() || [])].filter((b) => b.type === type && !b.pending && b.staffed !== false);
+  return [...(world.town?.values() || [])].filter((b) => b.type === type && !b.pending && b.staffed !== false && b.connected !== false);
 }
